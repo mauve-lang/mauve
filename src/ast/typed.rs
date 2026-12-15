@@ -103,6 +103,7 @@ pub enum ExprKind<'ast> {
     Number(Num),
     String(Str<'ast>),
     Bool(bool),
+    Unit,
     List(List<'ast>),
     Ident(Ident<'ast>),
     Unary {
@@ -159,6 +160,7 @@ pub trait Visitor<'ast>: Sized {
                 ExprKind::Number(n) => self.visit_num(n),
                 ExprKind::String(s) => self.visit_str(s),
                 ExprKind::Bool(b) => self.visit_bool(*b),
+                ExprKind::Unit => self.visit_unit(),
                 ExprKind::List(l) => self.visit_list(l),
                 ExprKind::Ident(i) => self.visit_ident(i),
                 ExprKind::Unary { op, expr } => self.visit_unary_op(op, expr),
@@ -180,6 +182,7 @@ pub trait Visitor<'ast>: Sized {
     unsafe fn visit_num(&mut self, num: &'ast Num);
     unsafe fn visit_str(&mut self, str: &'ast Str<'ast>);
     unsafe fn visit_bool(&mut self, b: bool);
+    unsafe fn visit_unit(&mut self);
     unsafe fn visit_list(&mut self, list: &'ast List<'ast>);
     unsafe fn visit_ident(&mut self, ident: &'ast Ident<'ast>);
     unsafe fn visit_unary_op(&mut self, op: &'ast UnaryOp, expr: &'ast Expr<'ast>);

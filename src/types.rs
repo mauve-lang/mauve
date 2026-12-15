@@ -575,6 +575,11 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
+    fn visit_unit(&mut self) -> Result<(), Self::Err> {
+        self.set_expr(typed::ExprKind::Unit, Span::default(), Types::UNIT);
+        Ok(())
+    }
+
     fn visit_unary_op(
         &mut self,
         op: &'ast UnaryOp,

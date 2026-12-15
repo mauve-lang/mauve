@@ -294,6 +294,10 @@ impl<'ast> typed::Visitor<'ast> for TreeWalker<'_, 'ast> {
         self.stack_push(Object::Bool(b));
     }
 
+    unsafe fn visit_unit(&mut self) {
+        self.stack_push(Object::Unit);
+    }
+
     unsafe fn visit_unary_op(&mut self, op: &'ast typed::UnaryOp, expr: &'ast typed::Expr<'ast>) {
         unsafe {
             self.visit_expr(expr);

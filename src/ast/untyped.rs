@@ -113,6 +113,7 @@ pub enum Expr<'ast> {
     Number(Num),
     String(Str<'ast>),
     Bool(bool),
+    Unit,
     List(List<'ast>),
     Ident(Ident<'ast>),
     TypeIdent(TypeIdent<'ast>),
@@ -177,6 +178,7 @@ impl<'ast> Expr<'ast> {
             Expr::App { span, .. } => *span,
             Expr::IfExpr { span, .. } => *span,
             Expr::TypeIdent(TypeIdent { span, .. }) => *span,
+            Expr::Unit => Span::default(),
         }
     }
 }
@@ -285,6 +287,7 @@ pub trait Visitor<'ast>: Sized {
                 else_expr,
                 span: _,
             } => self.visit_if_expr(cond, then_expr, else_expr),
+            Expr::Unit => self.visit_unit(),
             Expr::TypeIdent(_) => todo!(),
         }
     }
@@ -336,4 +339,5 @@ pub trait Visitor<'ast>: Sized {
         else_expr: &'ast Expr<'ast>,
     ) -> Result<(), Self::Err>;
     fn visit_type(&mut self, ty: &'ast Type) -> Result<(), Self::Err>;
+    fn visit_unit(&mut self) -> Result<(), Self::Err>;
 }

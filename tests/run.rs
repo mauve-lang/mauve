@@ -134,9 +134,21 @@ fn lambda() {
         "
         (
             let add = |l,r|: l + r;
-            add 2 3
+            add(2, 3)
         )",
         Value::Number(5.0)
+    );
+}
+
+#[test]
+fn lambda_unit() {
+    assert_eval!(
+        "
+        (
+            let unit = ||: ();
+            unit()
+        )",
+        Value::Unit
     );
 }
 
@@ -146,7 +158,7 @@ fn lambda_currying() {
         "
         (
             let add = |l|: |r|: l + r;
-            add 2 3
+            add(2)(3)
         )",
         Value::Number(5.0)
     );
@@ -199,7 +211,7 @@ fn type_constraint_lambda() {
     assert_eval!(
         "
             let f: fn Number Number -> Number = |x, y|: x + y + 1;
-            f 1 2
+            f(1, 2)
         ",
         Value::Number(4.0)
     );
@@ -210,7 +222,7 @@ fn type_constraint_paren() {
     assert_eval!(
         "
             let f: fn Number -> (fn Number -> Number) = |x, y|: x + y + 1;
-            f 1 2
+            f(1, 2)
         ",
         Value::Number(4.0)
     );

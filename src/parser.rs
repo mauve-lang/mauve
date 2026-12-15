@@ -399,10 +399,15 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
     fn group(&mut self) -> Result<&'ast Expr<'ast>, Error> {
         self.expect(TokenKind::ParenL)?;
-        let seq = self.seq()?;
+        let expr = if self.check(&TokenKind::ParenR) {
+            self.bump.alloc(Expr::Unit)
+        } else {
+            self.seq()?
+        };
+
         self.expect(TokenKind::ParenR)?;
 
-        Ok(seq)
+        Ok(expr)
     }
 
     fn struct_expr(
@@ -430,9 +435,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                 expr,
             });
 
-            if self.check_consume(&TokenKind::Comma).is_none()
-                && !self.check(&TokenKind::BraceR)
-            {
+            if self.check_consume(&TokenKind::Comma).is_none() && !self.check(&TokenKind::BraceR) {
                 return Err(Error::UnexpectedToken {
                     expected: TokenKind::Comma,
                     found: self.token_kind(),
@@ -470,6 +473,16 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                     break;
                 }
             }
+        }
+
+        if params.is_empty() {
+            let span = Span::new(start, start + 1);
+            params.push(Param {
+                ident: Ident { name: "_", span },
+                constraint: Some(Type::Unit),
+                expr: None,
+                span,
+            });
         }
 
         self.expect(TokenKind::Pipe)?;
@@ -565,17 +578,62 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         self.binary_expr(0)
     }
 
+    fn call(&mut self, mut lhs: &'ast Expr<'ast>) -> Result<&'ast Expr<'ast>, Error> {
+        let start = self.expect(TokenKind::ParenL)?;
+
+        if let Some(close) = self.check_consume(&TokenKind::ParenR) {
+            let rhs = self.bump.alloc(Expr::Unit);
+            return Ok(self.bump.alloc(Expr::App {
+                span: start.span.to(close.span),
+                lhs,
+                rhs,
+            }));
+        }
+
+        loop {
+            let arg = self.expr()?;
+
+            lhs = self.bump.alloc(Expr::App {
+                span: arg.span(),
+                lhs,
+                rhs: arg,
+            });
+
+            if self.check_consume(&TokenKind::Comma).is_none() || self.check(&TokenKind::ParenR) {
+                break;
+            }
+        }
+
+        self.expect(TokenKind::ParenR)?;
+        Ok(lhs)
+    }
+
+    fn postfix_expr(&mut self) -> Result<&'ast Expr<'ast>, Error> {
+        let mut expr = self.atom()?;
+
+        loop {
+            if self.check(&TokenKind::ParenL) {
+                expr = self.call(expr)?;
+            } else if self.check_consume(&TokenKind::Dot).is_some() {
+                let ident = self.ident()?;
+                expr = self.bump.alloc(Expr::StructAccess {
+                    span: expr.span().to(ident.span),
+                    expr,
+                    ident,
+                });
+            } else {
+                break;
+            }
+        }
+
+        Ok(expr)
+    }
+
     fn binary_expr(&mut self, min_precedence: u8) -> Result<&'ast Expr<'ast>, Error> {
         let mut lhs = self.unary_expr()?;
 
-        loop {
-            let op_precedence = if let Some(op) = self.binary_op() {
-                op.precedence()
-            } else if self.check_atom() {
-                1
-            } else {
-                break;
-            };
+        while let Some(op) = self.binary_op() {
+            let op_precedence = op.precedence();
 
             if op_precedence < min_precedence {
                 break;
@@ -583,15 +641,6 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
             if let Some(op) = self.binary_op() {
                 self.consume();
-                if op == BinaryOp::Dot {
-                    let ident = self.ident()?;
-                    lhs = self.bump.alloc(Expr::StructAccess {
-                        span: lhs.span().to(ident.span),
-                        expr: lhs,
-                        ident,
-                    });
-                    continue;
-                }
 
                 let rhs = self.binary_expr(op_precedence + 1)?;
                 lhs = self.bump.alloc(Expr::Binary {
@@ -602,13 +651,6 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                 });
                 continue;
             }
-
-            let rhs = self.binary_expr(op_precedence + 1)?;
-            lhs = self.bump.alloc(Expr::App {
-                span: rhs.span(),
-                lhs,
-                rhs,
-            });
         }
 
         Ok(lhs)
@@ -624,7 +666,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             let span = op_token.span.to(expr.span());
             return Ok(self.bump.alloc(Expr::Unary { op, expr, span }));
         }
-        self.atom()
+        self.postfix_expr()
     }
 
     fn struct_def(&mut self) -> Result<untyped::StructDef<'ast>, Error> {
