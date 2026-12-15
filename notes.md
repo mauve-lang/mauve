@@ -37,7 +37,7 @@ where the packages are reproducible pure code like nix.
 And since its a bit more systems level we'd avoid using bash glue as build scripts.
 
 
-The "packages" and libraries would be very similar then. So you could put it somewhere in the filesystem and path to be ran if has a main (nix store).
+The "packages" and libraries would be very similar then. So you could put it somewhere in the filesystem and PATH to be ran. If it has a main.
 
 
 some cursed ideas:
