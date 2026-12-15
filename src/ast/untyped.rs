@@ -113,7 +113,7 @@ pub enum Expr<'ast> {
     Number(Num),
     String(Str<'ast>),
     Bool(bool),
-    Unit,
+    Unit(Span),
     List(List<'ast>),
     Ident(Ident<'ast>),
     TypeIdent(TypeIdent<'ast>),
@@ -178,7 +178,7 @@ impl<'ast> Expr<'ast> {
             Expr::App { span, .. } => *span,
             Expr::IfExpr { span, .. } => *span,
             Expr::TypeIdent(TypeIdent { span, .. }) => *span,
-            Expr::Unit => Span::default(),
+            Expr::Unit(span) => *span,
         }
     }
 }
@@ -201,13 +201,11 @@ pub enum BinaryOp {
     Gt,
     LtEq,
     GtEq,
-    Dot,
 }
 
 impl BinaryOp {
     pub fn precedence(&self) -> u8 {
         match self {
-            BinaryOp::Dot => 5,
             BinaryOp::Mul | BinaryOp::Div => 4,
             BinaryOp::Add | BinaryOp::Sub => 3,
             BinaryOp::Eq
@@ -231,7 +229,6 @@ impl BinaryOp {
             BinaryOp::Gt => TokenKind::Gt,
             BinaryOp::LtEq => TokenKind::LtEq,
             BinaryOp::GtEq => TokenKind::GtEq,
-            BinaryOp::Dot => TokenKind::Dot,
         }
     }
 }
@@ -287,7 +284,7 @@ pub trait Visitor<'ast>: Sized {
                 else_expr,
                 span: _,
             } => self.visit_if_expr(cond, then_expr, else_expr),
-            Expr::Unit => self.visit_unit(),
+            Expr::Unit(span) => self.visit_unit(*span),
             Expr::TypeIdent(_) => todo!(),
         }
     }
@@ -339,5 +336,5 @@ pub trait Visitor<'ast>: Sized {
         else_expr: &'ast Expr<'ast>,
     ) -> Result<(), Self::Err>;
     fn visit_type(&mut self, ty: &'ast Type) -> Result<(), Self::Err>;
-    fn visit_unit(&mut self) -> Result<(), Self::Err>;
+    fn visit_unit(&mut self, span: Span) -> Result<(), Self::Err>;
 }

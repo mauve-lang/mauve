@@ -575,8 +575,8 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_unit(&mut self) -> Result<(), Self::Err> {
-        self.set_expr(typed::ExprKind::Unit, Span::default(), Types::UNIT);
+    fn visit_unit(&mut self, span: Span) -> Result<(), Self::Err> {
+        self.set_expr(typed::ExprKind::Unit, span, Types::UNIT);
         Ok(())
     }
 
@@ -645,9 +645,6 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
             | BinaryOp::Gt
             | BinaryOp::LtEq
             | BinaryOp::GtEq => (self.unify(ty_lhs.ty, ty_rhs.ty, span)?, Types::BOOL),
-            BinaryOp::Dot => {
-                unreachable!();
-            }
         };
 
         self.set_expr(
@@ -663,7 +660,6 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
                     untyped::BinaryOp::Gt => typed::BinaryOp::Gt,
                     untyped::BinaryOp::LtEq => typed::BinaryOp::LtEq,
                     untyped::BinaryOp::GtEq => typed::BinaryOp::GtEq,
-                    untyped::BinaryOp::Dot => unreachable!(),
                 },
                 lhs: ty_lhs,
                 rhs: ty_rhs,
