@@ -15,8 +15,8 @@ struct W {
   f: fn W -> Number,
 }
 
-let self_app = |w: W|: w.f w;
-self_app W { f = self_app }
+let self_app = |w: W|: w.f(w);
+self_app(W { f = self_app })
 ```
 
 This would be fixed with div tracking plus a positivity check on structs (a struct cant use itself on the fn arguments).
@@ -64,15 +64,15 @@ mod toolchain {
 }
 
 use toolchain.cc;
-let openssl = |_|: Package {name = "openssl", builder = cc().name, ...};
+let openssl = ||: Package {name = "openssl", builder = cc().name, ...};
 
-let pkgs = |_|: (
+let pkgs = ||: (
   # this should be a hashmap instead
   Pkgs { openssl = openssl() }
 );
 
 (
-  with toolchain.cc = |_|: Cc { name = "gcc" };
+  with toolchain.cc = ||: Cc { name = "gcc" };
   pkgs()
 )
 ```

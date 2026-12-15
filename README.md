@@ -31,9 +31,9 @@ Package {
   edition = "2024",
 
   dependencies = [
-    mk_dep "logos" "*",
-    mk_dep "serde" "*",
-    mk_dep "miette" "*",
+    mk_dep("logos", "*"),
+    mk_dep("serde", "*"),
+    mk_dep("miette", "*"),
   ];
 }
 ```

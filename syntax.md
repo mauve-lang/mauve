@@ -26,16 +26,25 @@ type_expr = "(" type_expr ")"
           | list_type
           | lambda_type ;
 
-expr = ident
-     | literal
+expr = if_expr
      | lambda
+     | cmp ;
+
+cmp = add (("==" | "!=" | "<" | ">" | "<=" | ">=") add)? ;
+add = mul (("+" | "-") mul)* ;
+mul = unary (("*" | "/") unary)* ;
+unary = ("-" | "!") unary
+      | postfix ;
+
+call = "(" (expr ("," expr)* ","?)? ")" ;
+access = "." ident ;
+postfix = atom (call | access)* ;
+
+atom = ident
+     | literal
      | group
-     | struct_expr
      | list
-     | unary
-     | binary
-     | app
-     | if_expr ;
+     | struct_expr ;
 
 if_expr = "if" expr "then" expr "else" expr ;
 
@@ -54,9 +63,4 @@ seq = (stmt ";")* expr? ;
 group = "(" seq ")" ;
 
 list = "[" expr ("," expr)* "]" ;
-
-app = expr expr ;
-
-binary = expr ("+" | "-" | "*" | "/" | "==" | "!=" | "<" | ">" | "<=" | ">=" | ".") expr ;
-unary = ("-" | "!" ) expr ;
 ```
