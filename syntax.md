@@ -17,7 +17,8 @@ struct_expr = type_ident "{" (field ("," field)* ","?)? "}" ;
 struct_def = "struct" type_ident struct_body ;
 
 list_type = "[" type_expr "]" ;
-lambda_type = "fn" type_expr* "->" type_expr ;
+param_types = "(" (type_expr ("," type_expr)* ","?)? ")" ;
+lambda_type = "fn" param_types "->" type_expr ;
 
 constraint = ":" type_expr ;
 
