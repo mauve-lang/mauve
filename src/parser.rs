@@ -252,25 +252,31 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
     fn lambda_type(&mut self) -> Result<Type, Error> {
         self.expect(TokenKind::Fn)?;
+        self.expect(TokenKind::ParenL)?;
 
-        let mut types = vec![];
-        while !self.check(&TokenKind::Arrow) {
-            let param_ty = self.type_expr()?;
-            types.push(param_ty);
-        }
+        let mut params = vec![];
+        while !self.check(&TokenKind::ParenR) {
+            params.push(self.type_expr()?);
 
-        self.expect(TokenKind::Arrow)?;
-        let ret_ty = self.type_expr()?;
-
-        // desugar multi param lambdas
-        let mut result = Type::Lambda(Box::new(types.pop().unwrap()), Box::new(ret_ty.clone()));
-        for ty in types {
-            if let Type::Lambda(_, rty) = &mut result {
-                **rty = Type::Lambda(Box::new(ty), Box::new(ret_ty.clone()));
+            if self.check_consume(&TokenKind::Comma).is_none() {
+                break;
             }
         }
 
-        Ok(result)
+        self.expect(TokenKind::ParenR)?;
+        self.expect(TokenKind::Arrow)?;
+        let ret_ty = self.type_expr()?;
+
+        if params.is_empty() {
+            params.push(Type::Unit);
+        }
+
+        // desugar multi param lambdas
+        let ty = params.into_iter().rev().fold(ret_ty, |ret, param| {
+            Type::Lambda(Box::new(param), Box::new(ret))
+        });
+
+        Ok(ty)
     }
 
     fn type_expr(&mut self) -> Result<Type, Error> {

@@ -210,7 +210,7 @@ fn type_constraint() {
 fn type_constraint_lambda() {
     assert_eval!(
         "
-            let f: fn Number Number -> Number = |x, y|: x + y + 1;
+            let f: fn(Number, Number) -> Number = |x, y|: x + y + 1;
             f(1, 2)
         ",
         Value::Number(4.0)
@@ -221,10 +221,32 @@ fn type_constraint_lambda() {
 fn type_constraint_paren() {
     assert_eval!(
         "
-            let f: fn Number -> (fn Number -> Number) = |x, y|: x + y + 1;
+            let f: fn(Number) -> fn(Number) -> Number = |x, y|: x + y + 1;
             f(1, 2)
         ",
         Value::Number(4.0)
+    );
+}
+
+#[test]
+fn type_constraint_param_order() {
+    assert_eval!(
+        r#"
+            let f: fn(Number, String, Bool,) -> Number = |n, s, b|: n;
+            f(1, "a", true)
+        "#,
+        Value::Number(1.0)
+    );
+}
+
+#[test]
+fn type_constraint_unit() {
+    assert_eval!(
+        "
+            let f: fn() -> Number = ||: 1;
+            f()
+        ",
+        Value::Number(1.0)
     );
 }
 
