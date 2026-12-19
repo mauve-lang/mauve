@@ -10,6 +10,8 @@ I enjoyed writing some code in the kast-language, so i want to make mauve a bit 
 The terminating feature flag currently is actually unsound and doesnt guarantee termination.
 The typechecker doesnt catch infinite recursion in this case.
 
+[Curry's paradox](https://counterexamples.org/currys-paradox.html)
+
 ```
 struct W {
   f: fn W -> Number,
