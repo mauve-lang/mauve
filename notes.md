@@ -1,10 +1,67 @@
 rough notes to write down my thoughts for the language.
 
-# moving to effects
+# why
 
-The main idea is to add algebraic effects for the language.
-Effects have this nice ability to model divergence/termination (something like koka div).
+The ideal goal for the language is to have an improved nix-like.
+One of the painpoints of nix is bad errors due to dynamic typing.
+Nix is quite slow too.
+
+Package managers should not generally have turing complete languages for packaging.
+You do want it to be deterministic and reproducible so it works across machines.
+
+For **total** (always terminates/stops eventually) languages tree walking is actually quite fast, faster than compiling generally.
+In the case with configurations you always run from the source.
+So you have to include the compile time in the performance metrics.
+
+So okay we just do typed nix and implement the package manager in a real language right?
+That was my initial plan, just embed a total typed functional language into rust.
+We can take it one step further through algebraic effects.
+
+when you have a function like:
+```
+fn add(x: Number, y: Number) -> Number = (
+  x + y
+);
+```
+
+This function is deterministic. You know it will return a number every time you call it.
+But lets say we introduce a while loop:
+```
+fn add(x: Number, y: Number) -> Number = (
+  while true then ();
+  x + y
+);
+```
+
+this will never return. So if you saw the type ``fn(Number, Number) -> Number`` somewhere in your code.
+You would not know that it hangs forever.
+How you would combat this is typing the effects, also known as **effect rows**.
+
+``fn(Number, Number) -> Number with div``
+
+Effects have this nice ability to model divergence/termination. They fit nicely into the HM typechecker (kokas whitepaper proposed this).
+The typechecker can essentially infer the effects nicely so you dont need to explicitly annotate them always.
+
 I enjoyed writing some code in the kast-language, so i want to make mauve a bit more "systems level".
+And via effects we can restrict the language to a total subset. This i think is quite cool for the nix-like usecase.
+
+If we self-host the language, have a compiled backend and a tree-walked backend.
+Then expose the tree-walker as an library; what we get is an embedded language in itself.
+A self-embedded language which you can restrict to be total.
+Effects can be used for other restrictions too, but termination is the main concern.
+
+This makes it possible to write a package manager in the non-terminating code and compile it to something fast.
+Then use the same language for packaging apps in a nix like fashion. And that user side code gets interpreted by the tree-walker.
+
+I think this is quite an unique and an interesting approach for a language.
+If we take that one step further we can define the languages own libraries in the same way as packaged binaries and use the same package manager for both.
+In theory making it possible to wrap binaries as libraries to use in programs cleanly. Ffmpeg for example.
+
+For really overscoping it if there was a linux distribution for the language like NixOS.
+That package path could be skipped and use the "nix store". That should let you deduplicate deps and reduce a lot of build work.
+So language libraries and system packages live in the same place which is quite cool
+ 
+# moving to effects
 
 
 The terminating feature flag currently is actually unsound and doesnt guarantee termination.
@@ -14,7 +71,7 @@ The typechecker doesnt catch infinite recursion in this case.
 
 ```
 struct W {
-  f: fn W -> Number,
+  f: fn(W) -> Number,
 }
 
 let self_app = |w: W|: w.f(w);
@@ -25,26 +82,8 @@ This would be fixed with div tracking plus a positivity check on structs (a stru
 A named fn that calls itself (or unbounded loops) would get div. Everything else is terminating by default.
 let is never recursive, so shadowing works (`let x = x + 1`).
 
-
-The core idea of the language changes would be to self-host the language.
-Using the current rust implementation as the bootstrap.
-Since the language is designed to be somewhat embeddable for configurations.
-This also means the self-hosted language should be able to embed itself at runtime.
-Its sort of similar to eval() but the program could "sandbox" the external code via effects.
-For example making sure the external code is terminating.
-
-
-This should let us make sort of a hybrid language where it would act as its own package manager,
-where the packages are reproducible pure code like nix.
-And since its a bit more systems level we'd avoid using bash glue as build scripts.
-
-
-The "packages" and libraries would be very similar then. So you could put it somewhere in the filesystem and PATH to be ran. If it has a main.
-
-
-some cursed ideas:
-- being able to use arbitrary packaged executables as a library in the language?
-- fetching dependencies at runtime. (Need to be very careful with checksums from lockfile. Spooky for security LUL)
+I kind of want to get rid of recursive let bindings. Because it lets the total subset infer it faster (it can assume its not div).
+The total subset cares more about compile time. Named functions allow for recursion.
 
 # no overlays
 
@@ -65,8 +104,7 @@ mod toolchain {
   effect fn cc() -> Cc;
 }
 
-use toolchain.cc;
-let openssl = ||: Package {name = "openssl", builder = cc().name, ...};
+let openssl = ||: Package {name = "openssl", builder = toolchain.cc().name, ...};
 
 let pkgs = ||: (
   # this should be a hashmap instead
@@ -103,7 +141,7 @@ handlers for ctl ops force their result, they need to know if it aborted.
 k can only be called once.
 
 
-effect rows use with, like `fn String -> String with get_env`, and get inferred if you leave it out.
+effect rows use with, like `fn(String) -> String with get_env`, and get inferred if you leave it out.
 an effect is a single op, so overriding one never needs forwarding the rest.
 mods group effects, `with io` means every effect in the io mod.
 
