@@ -115,3 +115,9 @@ mod io {
 
 fn build(pkg: Package) -> Path with io = ...;
 ```
+
+# influences
+- Nix/NixOS
+- Rust
+- [Kast](https://kast-lang.org/)
+- [Koka whitepaper](https://arxiv.org/pdf/1406.2061)
