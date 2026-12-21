@@ -303,6 +303,11 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         match self.token_kind() {
             TokenKind::ParenL => {
                 self.advance();
+
+                if self.check_consume(&TokenKind::ParenR).is_some() {
+                    return Ok(Type::Unit);
+                }
+
                 let ty = self.type_expr()?;
                 self.expect(TokenKind::ParenR)?;
                 Ok(ty)

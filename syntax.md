@@ -27,10 +27,12 @@ fn_def = "fn" ident fn_params ("->" type_expr)? "=" expr ";" ;
 list_type = "[" type_expr "]" ;
 param_types = "(" (type_expr ("," type_expr)* ","?)? ")" ;
 lambda_type = "fn" param_types "->" type_expr ;
+unit_type = "()" ;
 
 constraint = ":" type_expr ;
 
-type_expr = "(" type_expr ")"
+type_expr = unit_type
+          | "(" type_expr ")"
           | type_ident
           | list_type
           | lambda_type ;
