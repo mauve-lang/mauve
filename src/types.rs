@@ -1,4 +1,3 @@
-use crate::ast::typed::FnDef;
 use crate::ast::untyped::{
     Assign, BinaryOp, Bind, Expr, Ident, List, Num, Param, Program, Stmt, Str, UnaryOp, Visitor,
 };
@@ -31,7 +30,7 @@ impl fmt::Display for Type {
             Type::Number => write!(f, "Number"),
             Type::String => write!(f, "String"),
             Type::Bool => write!(f, "Bool"),
-            Type::Unit => write!(f, "Unit"),
+            Type::Unit => write!(f, "()"),
         }
     }
 }
@@ -65,7 +64,7 @@ pub enum Error {
         #[label]
         span: SourceSpan,
     },
-    #[error("Duplicate struct definition: {name}")]
+    #[error("Duplicate definition: {name}")]
     DuplicateDef {
         name: String,
         #[label]
@@ -346,6 +345,23 @@ impl<'ast> TypeChecker<'ast> {
         }
     }
 
+    fn check_type(&self, ty: &Type, span: Span) -> Result<(), Error> {
+        match ty {
+            Type::Struct(name) if !self.struct_defs.contains_key(name.as_str()) => {
+                Err(Error::UnknownType {
+                    name: name.clone(),
+                    span: span.into(),
+                })
+            }
+            Type::Lambda(arg, ret) => {
+                self.check_type(arg, span)?;
+                self.check_type(ret, span)
+            }
+            Type::List(ty) => self.check_type(ty, span),
+            _ => Ok(()),
+        }
+    }
+
     fn lower_type(&mut self, ty: &Type, vars: &mut Vec<(u32, TypeId)>) -> TypeId {
         match ty {
             Type::Var(var) => {
@@ -451,6 +467,12 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         }
         self.structs = structs.into_bump_slice();
 
+        for s in program.structs.iter() {
+            for field in s.fields.iter() {
+                self.check_type(&field.ty, field.span)?;
+            }
+        }
+
         let mut fn_ty_sigs = Vec::with_capacity(program.fns.len());
         let mut seen = HashSet::new();
 
@@ -463,12 +485,14 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
                 });
             }
 
-            let params: Vec<TypeId> = f
-                .params
-                .iter()
-                .map(|p| self.lower_type(p.constraint.as_ref().unwrap(), &mut Vec::new()))
-                .collect();
+            let mut params: Vec<TypeId> = Vec::with_capacity(f.params.len());
+            for p in f.params.iter() {
+                let constraint = p.constraint.as_ref().unwrap();
+                self.check_type(constraint, p.span)?;
+                params.push(self.lower_type(constraint, &mut Vec::new()));
+            }
 
+            self.check_type(&f.ret, f.name.span)?;
             let ret = self.lower_type(&f.ret, &mut Vec::new());
 
             let mut ty = ret;
@@ -554,6 +578,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         let expr = self.take_expr();
 
         let ty = if let Some(constraint) = &bind.constraint {
+            self.check_type(constraint, bind.ident.span)?;
             let constraint = self.lower_type(constraint, &mut Vec::new());
             self.unify(expr.ty, constraint, bind.ident.span)?
         } else {
@@ -901,6 +926,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         for param in params {
             let tv = self.new_var();
             if let Some(constraint) = &param.constraint {
+                self.check_type(constraint, param.ident.span)?;
                 let constraint = self.lower_type(constraint, &mut Vec::new());
                 self.unify(tv, constraint, param.ident.span)?;
             }
