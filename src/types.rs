@@ -473,20 +473,8 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
     fn visit_bind(&mut self, bind: &'ast untyped::Bind<'ast>) -> Result<(), Self::Err> {
         self.level += 1;
 
-        let expr = if bind.kind == untyped::BindingKind::Rec {
-            let tv = self.new_var();
-            let mark = self.scope.mark();
-            self.scope.extend(bind.ident.name, Scheme::mono(tv));
-            self.visit_expr(bind.expr)?;
-            self.scope.restore(mark);
-
-            let expr = self.take_expr();
-            self.unify(tv, expr.ty, bind.ident.span)?;
-            expr
-        } else {
-            self.visit_expr(bind.expr)?;
-            self.take_expr()
-        };
+        self.visit_expr(bind.expr)?;
+        let expr = self.take_expr();
 
         let ty = if let Some(constraint) = &bind.constraint {
             let constraint = self.lower_type(constraint, &mut Vec::new());
@@ -501,10 +489,6 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         self.scope.extend(bind.ident.name, scheme);
 
         self.last_binding = Some(typed::Bind {
-            kind: match bind.kind {
-                untyped::BindingKind::Normal => typed::BindingKind::Normal,
-                untyped::BindingKind::Rec => typed::BindingKind::Rec,
-            },
             ident: typed::Ident {
                 name: bind.ident.name,
                 span: bind.ident.span,
@@ -538,7 +522,6 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         self.scope.extend(assign.ident.name, scheme);
 
         self.last_binding = Some(typed::Bind {
-            kind: typed::BindingKind::Normal,
             ident: typed::Ident {
                 name: assign.ident.name,
                 span: assign.ident.span,

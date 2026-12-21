@@ -4,7 +4,6 @@ use crate::types::{Type, TypeId, TypeKind, Types};
 use bumpalo::Bump;
 use rpds::HashTrieMap;
 use std::cell::OnceCell;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -89,7 +88,6 @@ pub enum Object<'ast> {
     },
     Thunk(Rc<Thunk<'ast>>),
     Unit,
-    RecThunk(Rc<RefCell<Option<Rc<Thunk<'ast>>>>>),
     NativeFn(Rc<NativeFn>),
 }
 
@@ -176,7 +174,7 @@ impl<'ast> TreeWalker<'_, 'ast> {
                 Object::Lambda { .. } => Value::Lambda,
                 Object::Unit => Value::Unit,
                 Object::NativeFn(native_fn) => Value::NativeFn(native_fn),
-                Object::Thunk(_) | Object::RecThunk(_) => unreachable!(),
+                Object::Thunk(_) => unreachable!(),
             }
         }
     }
@@ -207,13 +205,6 @@ impl<'ast> TreeWalker<'_, 'ast> {
         unsafe {
             match object {
                 Object::Thunk(thunk) => thunk.force(self),
-                Object::RecThunk(thunk) => {
-                    if let Some(thunk) = thunk.borrow().as_ref() {
-                        thunk.force(self)
-                    } else {
-                        unreachable!()
-                    }
-                }
                 _ => object,
             }
         }
@@ -266,20 +257,9 @@ impl<'ast> typed::Visitor<'ast> for TreeWalker<'_, 'ast> {
     unsafe fn visit_bind(&mut self, bind: &'ast typed::Bind<'ast>) {
         let scope = self.scope().clone();
 
-        if bind.kind == typed::BindingKind::Rec {
-            let slot = Rc::new(RefCell::new(None));
-            let rec_name = bind.ident.name;
-            let rec_scope = scope.insert(rec_name, Object::RecThunk(slot.clone()));
-
-            let thunk = Rc::new(Thunk::new(bind.expr, rec_scope));
-            *slot.borrow_mut() = Some(thunk.clone());
-
-            self.scope_replace(scope.insert(rec_name, Object::Thunk(thunk)));
-        } else {
-            let thunk = Rc::new(Thunk::new(bind.expr, scope.clone()));
-            let new_scope = scope.insert(bind.ident.name, Object::Thunk(thunk));
-            self.scope_replace(new_scope);
-        }
+        let thunk = Rc::new(Thunk::new(bind.expr, scope.clone()));
+        let new_scope = scope.insert(bind.ident.name, Object::Thunk(thunk));
+        self.scope_replace(new_scope);
     }
 
     unsafe fn visit_num(&mut self, num: &'ast typed::Num) {

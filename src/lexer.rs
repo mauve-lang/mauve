@@ -61,8 +61,6 @@ pub enum TokenKind {
     Then,
     #[token("let")]
     Let,
-    #[token("rec")]
-    Rec,
     #[token("true")]
     True,
     #[token("false")]

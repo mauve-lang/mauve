@@ -8,12 +8,6 @@ pub struct Ident<'ast> {
     pub ty: TypeId,
 }
 
-#[derive(Debug, Clone, PartialEq, Copy)]
-pub enum BindingKind {
-    Normal,
-    Rec,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Str<'ast>(pub &'ast str, pub Span, pub TypeId);
 
@@ -60,7 +54,6 @@ pub struct StructDef<'ast> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bind<'ast> {
-    pub kind: BindingKind,
     pub ident: Ident<'ast>,
     pub expr: &'ast Expr<'ast>,
     pub span: Span,

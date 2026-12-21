@@ -54,12 +54,6 @@ pub enum Error {
         #[label]
         span: SourceSpan,
     },
-    #[error("{found:?} not allowed when 'terminating' feature is enabled")]
-    NotTerminating {
-        found: TokenKind,
-        #[label]
-        span: SourceSpan,
-    },
 }
 
 #[derive(Clone)]
@@ -337,25 +331,12 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
     fn bind(&mut self) -> Result<Bind<'ast>, Error> {
         let start = self.expect(TokenKind::Let)?.span;
 
-        let kind = if let Some(rec) = self.check_consume(&TokenKind::Rec) {
-            if cfg!(feature = "terminating") {
-                return Err(Error::NotTerminating {
-                    found: rec.kind,
-                    span: rec.span.into(),
-                });
-            };
-            untyped::BindingKind::Rec
-        } else {
-            untyped::BindingKind::Normal
-        };
-
         let ident = self.ident()?;
         let constraint = self.constraint()?;
         self.expect(TokenKind::Assign)?;
         let expr = self.expr()?;
 
         Ok(Bind {
-            kind,
             ident,
             constraint,
             expr,
@@ -432,7 +413,6 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             };
 
             fields.push(untyped::Bind {
-                kind: untyped::BindingKind::Normal,
                 span: ident.span.to(expr.span()),
                 constraint,
                 ident,

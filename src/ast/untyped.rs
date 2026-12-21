@@ -16,7 +16,6 @@ pub struct TypeIdent<'ast> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bind<'ast> {
-    pub kind: BindingKind,
     pub ident: Ident<'ast>,
     pub constraint: Option<Type>,
     pub expr: &'ast Expr<'ast>,
@@ -31,7 +30,6 @@ impl<'ast> Bind<'ast> {
         span: Span,
     ) -> Self {
         Self {
-            kind: BindingKind::Normal,
             ident,
             constraint,
             expr,
@@ -60,12 +58,6 @@ impl Stmt<'_> {
             Stmt::Assign(assign) => assign.span,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum BindingKind {
-    Normal,
-    Rec,
 }
 
 #[derive(Debug, Clone, PartialEq)]
