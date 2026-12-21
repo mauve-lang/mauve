@@ -24,7 +24,25 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Type::Var(n) => write!(f, "t{}", n),
-            Type::Lambda(arg, ret) => write!(f, "(fn {} -> {})", arg, ret),
+            Type::Lambda(arg, ret) => {
+                let mut params: Vec<&Type> = vec![arg];
+                let mut ret: &Type = ret;
+                while let Type::Lambda(arg, next) = ret {
+                    params.push(arg);
+                    ret = next;
+                }
+
+                write!(f, "fn(")?;
+                if !matches!(params[..], [Type::Unit]) {
+                    for (i, param) in params.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{param}")?;
+                    }
+                }
+                write!(f, ") -> {ret}")
+            }
             Type::List(t) => write!(f, "[{}]", t),
             Type::Struct(name) => write!(f, "{}", name),
             Type::Number => write!(f, "Number"),
