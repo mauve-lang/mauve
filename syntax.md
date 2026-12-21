@@ -5,7 +5,10 @@ string = r/"([^"\\]|\\.)*"/ ;
 bool = "true" | "false" ;
 literal = number | string | bool ;
 
-program = struct_def* seq ;
+def = struct_def
+    | fn_def ;
+
+program = def* seq ;
 
 type_ident = r/[A-Z][a-zA-Z0-9_]*/ ;
 
@@ -13,8 +16,13 @@ struct_field = ident ":" type_expr ;
 struct_fields = struct_field ("," struct_field)* ;
 struct_body = "{" struct_fields? "}" ;
 field = ident constraint? ("=" expr)? ;
+
 struct_expr = type_ident "{" (field ("," field)* ","?)? "}" ;
 struct_def = "struct" type_ident struct_body ;
+
+fn_param = ident constraint ;
+fn_params = "(" (fn_param ("," fn_param)* ","?)? ")" ;
+fn_def = "fn" ident fn_params ("->" type_expr)? "=" expr ";" ;
 
 list_type = "[" type_expr "]" ;
 param_types = "(" (type_expr ("," type_expr)* ","?)? ")" ;

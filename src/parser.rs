@@ -65,6 +65,11 @@ pub struct Parser<'src, 'ast> {
     bump: &'ast Bump,
 }
 
+pub struct Defs<'ast> {
+    pub structs: Vec<'ast, untyped::StructDef<'ast>>,
+    pub fns: Vec<'ast, untyped::FnDef<'ast>>,
+}
+
 impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
     pub fn new(lexer: TokenIter<'src>, source: &'src str, bump: &'ast Bump) -> Self {
         let mut parser = Self {
@@ -81,18 +86,35 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
     }
 
     pub fn parse(&mut self) -> Result<untyped::Program<'ast>, Error> {
-        let mut structs = Vec::new_in(self.bump);
-        while self.check(&TokenKind::Struct) {
-            structs.push(self.struct_def()?);
-        }
+        let defs = self.defs()?;
 
         let expr = self.seq()?;
         self.expect_eof()?;
+
         Ok(untyped::Program {
-            structs,
+            structs: defs.structs,
+            fns: defs.fns,
             expr,
-            fns: Vec::new_in(self.bump),
         })
+    }
+
+    pub fn defs(&mut self) -> Result<Defs<'ast>, Error> {
+        let mut defs = Defs {
+            structs: Vec::new_in(self.bump),
+            fns: Vec::new_in(self.bump),
+        };
+
+        loop {
+            if self.check(&TokenKind::Struct) {
+                defs.structs.push(self.struct_def()?);
+            } else if self.check(&TokenKind::Fn) {
+                defs.fns.push(self.fn_def()?);
+            } else {
+                break;
+            }
+        }
+
+        Ok(defs)
     }
 
     #[inline]
@@ -674,5 +696,67 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         let ty = self.type_expr()?;
         let span = ident.span;
         Ok(untyped::StructField { ident, ty, span })
+    }
+
+    fn fn_def(&mut self) -> Result<untyped::FnDef<'ast>, Error> {
+        let start = self.expect(TokenKind::Fn)?.span.start;
+
+        let name = self.ident()?;
+        self.expect(TokenKind::ParenL)?;
+
+        let mut params = Vec::new_in(self.bump);
+
+        while !self.check(&TokenKind::ParenR) {
+            let ident = self.ident()?;
+
+            // not optional
+            self.expect(TokenKind::Colon)?;
+            let constraint = Some(self.type_expr()?);
+
+            params.push(Param {
+                ident,
+                constraint,
+                span: ident.span,
+            });
+
+            if self.check_consume(&TokenKind::Comma).is_none() && !self.check(&TokenKind::ParenR) {
+                return Err(Error::UnexpectedToken {
+                    expected: TokenKind::Comma,
+                    found: self.token_kind(),
+                    span: self.token_span().into(),
+                });
+            }
+        }
+
+        if params.is_empty() {
+            let span = name.span;
+
+            params.push(Param {
+                ident: Ident { name: "_", span },
+                constraint: Some(Type::Unit),
+                span,
+            });
+        }
+
+        self.expect(TokenKind::ParenR)?;
+
+        let ret = if self.check_consume(&TokenKind::Arrow).is_some() {
+            self.type_expr()?
+        } else {
+            Type::Unit
+        };
+
+        self.expect(TokenKind::Assign)?;
+        let body = self.expr()?;
+
+        let end = self.expect(TokenKind::Semicolon)?.span.end;
+
+        Ok(untyped::FnDef {
+            name,
+            params,
+            ret,
+            body,
+            span: Span::new(start, end),
+        })
     }
 }

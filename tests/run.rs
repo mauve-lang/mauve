@@ -261,3 +261,25 @@ fn assign() {
         Value::Number(12.0)
     );
 }
+
+#[test]
+fn named_fn_def() {
+    assert_eval!(
+        "
+            fn add(x: Number, y: Number) -> Number = x + y;
+            ()
+        ",
+        Value::Unit
+    );
+}
+
+#[test]
+fn named_fn_eval() {
+    assert_eval!(
+        "
+            fn add(x: Number, y: Number) -> Number = x + y;
+            add(1, 2)
+        ",
+        Value::Number(3.0)
+    );
+}

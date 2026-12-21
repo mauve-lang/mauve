@@ -1,3 +1,4 @@
+use crate::ast::typed::FnDef;
 use crate::ast::untyped::{
     Assign, BinaryOp, Bind, Expr, Ident, List, Num, Param, Program, Stmt, Str, UnaryOp, Visitor,
 };
@@ -5,7 +6,7 @@ use crate::ast::{typed, untyped};
 use crate::span::Span;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BumpVec;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,6 +278,7 @@ pub struct TypeChecker<'ast> {
     scope: Scope<'ast>,
     struct_defs: HashMap<&'ast str, typed::StructDef<'ast>>,
     structs: &'ast [typed::StructDef<'ast>],
+    fns: &'ast [typed::FnDef<'ast>],
     level: u32,
     last_expr: Option<typed::Expr<'ast>>,
     last_binding: Option<typed::Bind<'ast>>,
@@ -290,6 +292,7 @@ impl<'ast> TypeChecker<'ast> {
             scope: Scope::default(),
             struct_defs: HashMap::new(),
             structs: &[],
+            fns: &[],
             level: 0,
             last_expr: None,
             last_binding: None,
@@ -313,6 +316,7 @@ impl<'ast> TypeChecker<'ast> {
         Ok(typed::Program {
             expr,
             structs: self.structs,
+            fns: self.fns,
             types: self.types,
         })
     }
@@ -446,6 +450,79 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
             structs.push(self.struct_defs[s.name.name]);
         }
         self.structs = structs.into_bump_slice();
+
+        let mut fn_ty_sigs = Vec::with_capacity(program.fns.len());
+        let mut seen = HashSet::new();
+
+        // fn signatures
+        for f in program.fns.iter() {
+            if !seen.insert(f.name.name) {
+                return Err(Error::DuplicateDef {
+                    name: f.name.name.to_string(),
+                    span: f.span.into(),
+                });
+            }
+
+            let params: Vec<TypeId> = f
+                .params
+                .iter()
+                .map(|p| self.lower_type(p.constraint.as_ref().unwrap(), &mut Vec::new()))
+                .collect();
+
+            let ret = self.lower_type(&f.ret, &mut Vec::new());
+
+            let mut ty = ret;
+
+            for &p in params.iter().rev() {
+                ty = self.types.intern(TypeKind::Lambda(p, ty));
+            }
+
+            self.scope.extend(f.name.name, Scheme::mono(ty));
+            fn_ty_sigs.push((params, ret, ty));
+        }
+
+        // fn bodies
+        let mut fns = BumpVec::with_capacity_in(program.fns.len(), self.bump);
+
+        for (f, (params, ret, sig)) in program.fns.iter().zip(fn_ty_sigs) {
+            let mark = self.scope.mark();
+
+            let mut ty_params = BumpVec::with_capacity_in(f.params.len(), self.bump);
+            for (p, &ty) in f.params.iter().zip(&params) {
+                self.scope.extend(p.ident.name, Scheme::mono(ty));
+                ty_params.push(typed::Param {
+                    ident: typed::Ident {
+                        name: p.ident.name,
+                        span: p.ident.span,
+                        ty,
+                    },
+                    ty,
+                    span: p.span,
+                });
+            }
+
+            self.visit_expr(f.body)?;
+            self.scope.restore(mark);
+
+            let body = self.alloc_expr();
+
+            self.unify(body.ty, ret, body.span)?;
+
+            fns.push(typed::FnDef {
+                name: typed::Ident {
+                    name: f.name.name,
+                    span: f.name.span,
+                    ty: sig,
+                },
+                params: ty_params.into_bump_slice(),
+                ret,
+                body,
+                span: f.span,
+            });
+        }
+
+        self.fns = fns.into_bump_slice();
+
         self.visit_expr(program.expr)
     }
 

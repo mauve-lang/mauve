@@ -53,6 +53,15 @@ pub struct StructDef<'ast> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FnDef<'ast> {
+    pub name: Ident<'ast>,
+    pub params: &'ast [Param<'ast>],
+    pub ret: TypeId,
+    pub body: &'ast Expr<'ast>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bind<'ast> {
     pub ident: Ident<'ast>,
     pub expr: &'ast Expr<'ast>,
@@ -71,6 +80,7 @@ pub struct Param<'ast> {
 pub struct Program<'ast> {
     pub expr: &'ast Expr<'ast>,
     pub structs: &'ast [StructDef<'ast>],
+    pub fns: &'ast [FnDef<'ast>],
     pub types: Types<'ast>,
 }
 

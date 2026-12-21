@@ -103,6 +103,11 @@ impl<'ast> Scope<'ast> {
     }
 
     #[inline]
+    pub fn try_get(&self, name: &str) -> Option<&Object<'ast>> {
+        self.vars.get(name)
+    }
+
+    #[inline]
     pub fn insert(&self, key: &'ast str, value: Object<'ast>) -> Self {
         Self {
             vars: self.vars.insert(key, value),
@@ -115,6 +120,8 @@ pub struct TreeWalker<'t, 'ast> {
     bump: &'ast Bump,
     call_stack: Vec<Scope<'ast>>,
     stack: Vec<Object<'ast>>,
+    fns: HashMap<&'ast str, typed::FnDef<'ast>>,
+    globals: Scope<'ast>,
 }
 
 impl<'t, 'ast> TreeWalker<'t, 'ast> {
@@ -124,6 +131,8 @@ impl<'t, 'ast> TreeWalker<'t, 'ast> {
             bump,
             call_stack: vec![Scope::default()],
             stack: Default::default(),
+            fns: HashMap::new(),
+            globals: Scope::default(),
         }
     }
 
@@ -243,12 +252,30 @@ impl<'ast> TreeWalker<'_, 'ast> {
 
 impl<'ast> typed::Visitor<'ast> for TreeWalker<'_, 'ast> {
     unsafe fn visit_program(&mut self, program: &typed::Program<'ast>) {
+        for f in program.fns.iter() {
+            self.fns.insert(f.name.name, *f);
+        }
+
+        self.globals = self.scope().clone();
+
         unsafe { self.visit_expr(program.expr) }
     }
 
     unsafe fn visit_ident(&mut self, ident: &'ast typed::Ident<'ast>) {
         unsafe {
-            let val = self.scope().get(ident.name).clone();
+            // find lambda, assume global scope if not in scope
+            let val = match self.scope().try_get(ident.name) {
+                Some(v) => v.clone(),
+                None => {
+                    let f = self.fns[ident.name];
+                    Object::Lambda {
+                        params: f.params,
+                        body: f.body,
+                        scope: self.globals.clone(),
+                    }
+                }
+            };
+
             let forced_val = self.force(val);
             self.stack_push(forced_val);
         }
