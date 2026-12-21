@@ -88,7 +88,11 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
         let expr = self.seq()?;
         self.expect_eof()?;
-        Ok(untyped::Program { structs, expr })
+        Ok(untyped::Program {
+            structs,
+            expr,
+            fns: Vec::new_in(self.bump),
+        })
     }
 
     #[inline]
@@ -450,7 +454,6 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                     span: ident.span,
                     constraint,
                     ident,
-                    expr: None,
                 });
 
                 if self.check_consume(&TokenKind::Comma).is_none() {
@@ -464,7 +467,6 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             params.push(Param {
                 ident: Ident { name: "_", span },
                 constraint: Some(Type::Unit),
-                expr: None,
                 span,
             });
         }

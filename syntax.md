@@ -49,7 +49,7 @@ atom = ident
 
 if_expr = "if" expr "then" expr "else" expr ;
 
-lambda_param = ident constraint? ("=" expr)? ;
+lambda_param = ident constraint? ;
 lambda = "|" (lambda_param ("," lambda_param)*)? "|" ":" seq ;
 
 bind = "let" ident constraint? "=" expr ;

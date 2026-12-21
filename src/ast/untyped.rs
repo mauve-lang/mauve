@@ -64,7 +64,6 @@ impl Stmt<'_> {
 pub struct Param<'ast> {
     pub ident: Ident<'ast>,
     pub constraint: Option<Type>,
-    pub expr: Option<&'ast Expr<'ast>>,
     pub span: Span,
 }
 
@@ -83,8 +82,18 @@ pub struct StructDef<'ast> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct FnDef<'ast> {
+    pub name: Ident<'ast>,
+    pub params: Vec<'ast, Param<'ast>>,
+    pub ret: Type,
+    pub body: &'ast Expr<'ast>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Program<'ast> {
     pub structs: Vec<'ast, StructDef<'ast>>,
+    pub fns: Vec<'ast, FnDef<'ast>>,
     pub expr: &'ast Expr<'ast>,
 }
 
