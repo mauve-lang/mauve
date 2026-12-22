@@ -342,6 +342,20 @@ impl<'ast> TypeChecker<'ast> {
         self.types.new_var(self.level)
     }
 
+    fn scope<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        let mark = self.scope.mark();
+        let result = f(self);
+        self.scope.restore(mark);
+        result
+    }
+
+    fn level<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        self.level += 1;
+        let result = f(self);
+        self.level -= 1;
+        result
+    }
+
     fn take_expr(&mut self) -> typed::Expr<'ast> {
         self.last_expr.take().unwrap()
     }
@@ -527,24 +541,24 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         let mut fns = BumpVec::with_capacity_in(program.fns.len(), self.bump);
 
         for (f, (params, ret, sig)) in program.fns.iter().zip(fn_ty_sigs) {
-            let mark = self.scope.mark();
-
-            let mut ty_params = BumpVec::with_capacity_in(f.params.len(), self.bump);
-            for (p, &ty) in f.params.iter().zip(&params) {
-                self.scope.extend(p.ident.name, Scheme::mono(ty));
-                ty_params.push(typed::Param {
-                    ident: typed::Ident {
-                        name: p.ident.name,
-                        span: p.ident.span,
+            let ty_params = self.scope(|this| {
+                let mut ty_params = BumpVec::with_capacity_in(f.params.len(), this.bump);
+                for (p, &ty) in f.params.iter().zip(&params) {
+                    this.scope.extend(p.ident.name, Scheme::mono(ty));
+                    ty_params.push(typed::Param {
+                        ident: typed::Ident {
+                            name: p.ident.name,
+                            span: p.ident.span,
+                            ty,
+                        },
                         ty,
-                    },
-                    ty,
-                    span: p.span,
-                });
-            }
+                        span: p.span,
+                    });
+                }
 
-            self.visit_expr(f.body)?;
-            self.scope.restore(mark);
+                this.visit_expr(f.body)?;
+                Ok(ty_params)
+            })?;
 
             let body = self.alloc_expr();
 
@@ -590,20 +604,19 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
     }
 
     fn visit_bind(&mut self, bind: &'ast untyped::Bind<'ast>) -> Result<(), Self::Err> {
-        self.level += 1;
+        let (expr, ty) = self.level(|this| {
+            this.visit_expr(bind.expr)?;
+            let expr = this.take_expr();
 
-        self.visit_expr(bind.expr)?;
-        let expr = self.take_expr();
-
-        let ty = if let Some(constraint) = &bind.constraint {
-            self.check_type(constraint, bind.ident.span)?;
-            let constraint = self.lower_type(constraint, &mut Vec::new());
-            self.unify(expr.ty, constraint, bind.ident.span)?
-        } else {
-            expr.ty
-        };
-
-        self.level -= 1;
+            let ty = if let Some(constraint) = &bind.constraint {
+                this.check_type(constraint, bind.ident.span)?;
+                let constraint = this.lower_type(constraint, &mut Vec::new());
+                this.unify(expr.ty, constraint, bind.ident.span)?
+            } else {
+                expr.ty
+            };
+            Ok((expr, ty))
+        })?;
 
         let scheme = self.generalize(ty);
         self.scope.extend(bind.ident.name, scheme);
@@ -630,10 +643,10 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
             });
         };
 
-        self.level += 1;
-        self.visit_expr(assign.expr)?;
-        let expr = self.take_expr();
-        self.level -= 1;
+        let expr = self.level(|this| {
+            this.visit_expr(assign.expr)?;
+            Ok(this.take_expr())
+        })?;
 
         let declared = self.instantiate(scheme);
         let ty = self.unify(expr.ty, declared, assign.ident.span)?;
@@ -795,9 +808,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         let mut ty_fields = BumpVec::with_capacity_in(fields.len(), self.bump);
 
         for bind in fields {
-            let mark = self.scope.mark();
-            self.visit_bind(bind)?;
-            self.scope.restore(mark);
+            self.scope(|this| this.visit_bind(bind))?;
 
             let ty_bind = self.last_binding.take().unwrap();
 
@@ -883,19 +894,19 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         stmts: &'ast [Stmt<'ast>],
         expr: &'ast Expr<'ast>,
     ) -> Result<(), Self::Err> {
-        let mark = self.scope.mark();
-        let mut ty_bindings = BumpVec::with_capacity_in(stmts.len(), self.bump);
-
-        for stmt in stmts {
-            match stmt {
-                Stmt::Bind(bind) => self.visit_bind(bind)?,
-                Stmt::Assign(assign) => self.visit_assign(assign)?,
+        let ty_bindings = self.scope(|this| {
+            let mut ty_bindings = BumpVec::with_capacity_in(stmts.len(), this.bump);
+            for stmt in stmts {
+                match stmt {
+                    Stmt::Bind(bind) => this.visit_bind(bind)?,
+                    Stmt::Assign(assign) => this.visit_assign(assign)?,
+                }
+                ty_bindings.push(this.last_binding.take().unwrap());
             }
-            ty_bindings.push(self.last_binding.take().unwrap());
-        }
 
-        self.visit_expr(expr)?;
-        self.scope.restore(mark);
+            this.visit_expr(expr)?;
+            Ok(ty_bindings)
+        })?;
         let ty_expr = self.alloc_expr();
 
         self.set_expr(
@@ -938,31 +949,31 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         params: &'ast [Param<'ast>],
         body: &'ast Expr<'ast>,
     ) -> Result<(), Self::Err> {
-        let mark = self.scope.mark();
-        let mut ty_params = BumpVec::with_capacity_in(params.len(), self.bump);
+        let ty_params = self.scope(|this| {
+            let mut ty_params = BumpVec::with_capacity_in(params.len(), this.bump);
+            for param in params {
+                let tv = this.new_var();
+                if let Some(constraint) = &param.constraint {
+                    this.check_type(constraint, param.ident.span)?;
+                    let constraint = this.lower_type(constraint, &mut Vec::new());
+                    this.unify(tv, constraint, param.ident.span)?;
+                }
 
-        for param in params {
-            let tv = self.new_var();
-            if let Some(constraint) = &param.constraint {
-                self.check_type(constraint, param.ident.span)?;
-                let constraint = self.lower_type(constraint, &mut Vec::new());
-                self.unify(tv, constraint, param.ident.span)?;
+                this.scope.extend(param.ident.name, Scheme::mono(tv));
+                ty_params.push(typed::Param {
+                    ident: typed::Ident {
+                        name: param.ident.name,
+                        span: param.ident.span,
+                        ty: tv,
+                    },
+                    ty: tv,
+                    span: param.span,
+                });
             }
 
-            self.scope.extend(param.ident.name, Scheme::mono(tv));
-            ty_params.push(typed::Param {
-                ident: typed::Ident {
-                    name: param.ident.name,
-                    span: param.ident.span,
-                    ty: tv,
-                },
-                ty: tv,
-                span: param.span,
-            });
-        }
-
-        self.visit_expr(body)?;
-        self.scope.restore(mark);
+            this.visit_expr(body)?;
+            Ok(ty_params)
+        })?;
         let ty_body = self.alloc_expr();
 
         let mut lambda_ty = ty_body.ty;
