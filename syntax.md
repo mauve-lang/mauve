@@ -26,7 +26,7 @@ fn_params = "(" (fn_param ("," fn_param)* ","?)? ")" ;
 fn_def = "fn" ident fn_params ("->" type_expr)? "=" expr ";" ;
 
 effect_kind = "fn" | "ctl" ;
-effect_def = "effect" effect_kind ident fn_params "->" type_expr ";" ;
+effect_def = "effect" effect_kind "~" ident fn_params "->" type_expr ";" ;
 
 list_type = "[" type_expr "]" ;
 param_types = "(" (type_expr ("," type_expr)* ","?)? ")" ;
@@ -55,7 +55,10 @@ call = "(" (expr ("," expr)* ","?)? ")" ;
 access = "." ident ;
 postfix = atom (call | access)* ;
 
-atom = ident
+effect_path = "~" ident ("." ident)* ;
+
+atom = effect_path
+     | ident
      | literal
      | group
      | list
@@ -66,7 +69,7 @@ if_expr = "if" expr "then" expr "else" expr ;
 lambda_param = ident constraint? ;
 lambda = "|" (lambda_param ("," lambda_param)*)? "|" ":" seq ;
 
-bind = "let" ident constraint? "=" expr ;
+bind = "let" (ident | effect_path) constraint? "=" expr ;
 assign = ident "=" expr ;
 
 stmt = bind
