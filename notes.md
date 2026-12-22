@@ -118,8 +118,8 @@ let pkgs = ||: (
 ```
 
 # syntax stuff
-ops are either fn or ctl, decided in the effect decl.
-a fn op is just a ctl op where the handler always calls k at the end.
+effects are either fn or ctl, decided in the def.
+a fn effect is just a ctl effect where the handler always calls k at the end.
 
 ```
 effect fn get_env(name: String) -> String;
@@ -137,12 +137,11 @@ similar to what kast does.
 
 
 thunks remember the handler they were made in, so laziness still works.
-handlers for ctl ops force their result, they need to know if it aborted.
+handlers for ctl effects force their result, they need to know if it aborted.
 k can only be called once.
 
 
 effect rows use with, like `fn(String) -> String with get_env`, and get inferred if you leave it out.
-an effect is a single op, so overriding one never needs forwarding the rest.
 mods group effects, `with io` means every effect in the io mod.
 
 ```
