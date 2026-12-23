@@ -501,7 +501,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         self.expect(TokenKind::Pipe)?;
         self.expect(TokenKind::Colon)?;
 
-        let body = self.seq()?;
+        let body = self.expr()?;
         let span = Span::new(start, body.span().end);
 
         Ok(self.bump.alloc(Expr::Lambda { params, body, span }))
@@ -557,8 +557,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             TokenKind::BracketL => self.list(),
             TokenKind::ParenL => self.group(),
             TokenKind::Pipe => self.lambda(),
-            _ => Err(Error::UnexpectedToken {
-                expected: self.token_kind(),
+            _ => Err(Error::ExpectedExpr {
                 found: self.token_kind(),
                 span: self.token_span().into(),
             }),

@@ -67,7 +67,7 @@ atom = effect_path
 if_expr = "if" expr "then" expr "else" expr ;
 
 lambda_param = ident constraint? ;
-lambda = "|" (lambda_param ("," lambda_param)*)? "|" ":" seq ;
+lambda = "|" (lambda_param ("," lambda_param)*)? "|" ":" expr ;
 
 bind = "let" (ident | effect_path) constraint? "=" expr ;
 assign = ident "=" expr ;
