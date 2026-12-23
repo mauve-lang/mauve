@@ -101,7 +101,7 @@ struct Cc {
 }
 
 mod toolchain {
-  effect fn ~cc() -> Cc;
+  effect fn cc() -> Cc;
 }
 
 let openssl = ||: Package {name = "openssl", builder = ~toolchain.cc().name, ...};
@@ -122,8 +122,8 @@ effects are either fn or ctl, decided in the def.
 a fn effect is just a ctl effect where the handler always calls k at the end.
 
 ```
-effect fn ~get_env(name: String) -> String;
-effect ctl ~fail(msg: String) -> a;
+effect fn get_env(name: String) -> String;
+effect ctl fail(msg: String) -> a;
 
 (
   let ~get_env = |name|: ...;
@@ -146,8 +146,8 @@ mods group effects, `with io` means every effect in the io mod.
 
 ```
 mod io {
-  effect fn ~read(path: Path) -> String;
-  effect fn ~write(path: Path, data: String) -> Unit;
+  effect fn read(path: Path) -> String;
+  effect fn write(path: Path, data: String) -> Unit;
 }
 
 fn build(pkg: Package) -> Path with io = ...;
