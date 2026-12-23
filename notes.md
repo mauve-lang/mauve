@@ -121,6 +121,10 @@ let pkgs = ||: (
 effects are either fn or ctl, decided in the def.
 a fn effect is just a ctl effect where the handler always calls k at the end.
 
+~ is basically a context/scope where you can access effect handlers. Koka calls it "evidence passing" which doesnt explain it well imo.
+Kast has something like @context but its a bit verbose imo. I picked ~ since its similar to bash tilde. So you can just ``~get_env`` if its defined.
+And you define the handlers using ``let ~handler``.
+
 ```
 effect fn get_env(name: String) -> String;
 effect ctl fail(msg: String) -> a;
@@ -132,14 +136,9 @@ effect ctl fail(msg: String) -> a;
 )
 ```
 
-with works like let, it handles everything after it until the end of the ().
-similar to what kast does.
-
-
-thunks remember the handler they were made in, so laziness still works.
+thunks remember the context they were made in, so laziness still works.
 handlers for ctl effects force their result, they need to know if it aborted.
 k can only be called once.
-
 
 effect rows use with, like `fn(String) -> String with get_env`, and get inferred if you leave it out.
 mods group effects, `with io` means every effect in the io mod.
