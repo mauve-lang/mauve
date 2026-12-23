@@ -21,7 +21,6 @@ indoc = "2.0.7"
 
 [features]
 serde = ["dep:serde"]
-impure = []
 
 [workspace]
 members = ["cli"]

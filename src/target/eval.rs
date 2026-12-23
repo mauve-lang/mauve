@@ -1,9 +1,8 @@
 use crate::ast::typed;
-use crate::ast::typed::Visitor;
-use crate::types::{Type, TypeId, TypeKind, Types};
+use crate::types::Type;
 use bumpalo::Bump;
 use rpds::HashTrieMap;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -45,7 +44,7 @@ pub enum Value {
 #[derive(Debug, Clone)]
 pub struct Thunk<'ast> {
     expr: &'ast typed::Expr<'ast>,
-    scope: Scope<'ast>,
+    scope: RefCell<Option<Scope<'ast>>>,
     value: OnceCell<Object<'ast>>,
 }
 
@@ -53,23 +52,8 @@ impl<'ast> Thunk<'ast> {
     pub fn new(expr: &'ast typed::Expr<'ast>, scope: Scope<'ast>) -> Self {
         Self {
             expr,
-            scope,
+            scope: RefCell::new(Some(scope)),
             value: OnceCell::new(),
-        }
-    }
-
-    unsafe fn force(self: &Rc<Self>, walker: &mut TreeWalker<'_, 'ast>) -> Object<'ast> {
-        unsafe {
-            self.value
-                .get_or_init(|| {
-                    let call_stack =
-                        std::mem::replace(&mut walker.call_stack, vec![self.scope.clone()]);
-                    walker.visit_expr(self.expr);
-                    let result = walker.stack_pop();
-                    walker.call_stack = call_stack;
-                    result
-                })
-                .clone()
         }
     }
 }
@@ -113,82 +97,264 @@ impl<'ast> Scope<'ast> {
             vars: self.vars.insert(key, value),
         }
     }
+
+    fn bind_all(&self, bindings: &'ast [typed::Bind<'ast>]) -> Self {
+        bindings.iter().fold(self.clone(), |scope, bind| {
+            let thunk = Thunk::new(bind.expr, scope.clone());
+            scope.insert(bind.ident.name, Object::Thunk(Rc::new(thunk)))
+        })
+    }
 }
 
-pub struct TreeWalker<'t, 'ast> {
-    types: &'t Types<'ast>,
+enum Control<'ast> {
+    Eval(&'ast typed::Expr<'ast>, Scope<'ast>),
+    Return(Object<'ast>),
+}
+
+enum Frame<'ast> {
+    Update(Rc<Thunk<'ast>>),
+    Unary(typed::UnaryOp),
+    BinaryRhs(typed::BinaryOp, &'ast typed::Expr<'ast>, Scope<'ast>),
+    Binary(typed::BinaryOp, Object<'ast>),
+    Access(&'ast str),
+    App(&'ast typed::Expr<'ast>, Scope<'ast>),
+    If(
+        &'ast typed::Expr<'ast>,
+        &'ast typed::Expr<'ast>,
+        Scope<'ast>,
+    ),
+}
+
+pub struct Eval<'ast> {
     bump: &'ast Bump,
-    call_stack: Vec<Scope<'ast>>,
-    stack: Vec<Object<'ast>>,
+    frames: Vec<Frame<'ast>>,
     fns: HashMap<&'ast str, typed::FnDef<'ast>>,
     globals: Scope<'ast>,
 }
 
-impl<'t, 'ast> TreeWalker<'t, 'ast> {
-    pub fn new(types: &'t Types<'ast>, bump: &'ast Bump) -> Self {
-        Self {
-            types,
+impl<'ast> Eval<'ast> {
+    pub fn new(bump: &'ast Bump, globals: HashMap<String, Value>) -> Self {
+        let mut eval = Self {
             bump,
-            call_stack: vec![Scope::default()],
-            stack: Default::default(),
+            frames: Vec::new(),
             fns: HashMap::new(),
             globals: Scope::default(),
+        };
+
+        for (name, value) in globals {
+            let object = eval.object(&value);
+            eval.globals = eval.globals.insert(bump.alloc_str(&name), object);
         }
+
+        eval
     }
 
-    pub fn with_bindings(
-        types: &'t Types<'ast>,
-        bump: &'ast Bump,
-        bindings: HashMap<String, Value>,
-    ) -> Self {
-        let mut walker = Self::new(types, bump);
-        let mut scope = Scope::default();
-        for (name, value) in bindings {
-            scope = scope.insert(bump.alloc_str(&name), walker.object_of(&value));
+    pub fn eval_program(&mut self, program: &typed::Program<'ast>) -> Value {
+        for f in program.fns.iter() {
+            self.fns.insert(f.name.name, *f);
         }
-        walker.call_stack = vec![scope];
-        walker
-    }
-}
 
-#[allow(clippy::missing_safety_doc)]
-impl<'ast> TreeWalker<'_, 'ast> {
-    pub unsafe fn consume(mut self) -> Value {
-        unsafe {
-            let object = self.stack_pop();
-            self.value_of(object)
-        }
+        let object = self.run(Control::Eval(program.expr, self.globals.clone()));
+        self.value(object)
     }
 
-    unsafe fn value_of(&mut self, object: Object<'ast>) -> Value {
-        unsafe {
-            match self.force(object) {
-                Object::Number(n) => Value::Number(n),
-                Object::String(s) => Value::String(s),
-                Object::Bool(b) => Value::Bool(b),
-                Object::Struct(name, fields) => {
-                    let mut map = HashMap::with_capacity(fields.len());
-                    for (key, field) in fields.iter() {
-                        map.insert(key.to_string(), self.value_of(field.clone()));
+    fn run(&mut self, mut control: Control<'ast>) -> Object<'ast> {
+        let base = self.frames.len();
+
+        // Control tells us to process something before the next frame
+        // else we keep popping the next one until callstack is empty
+        // .resume() tells what to do with a returned value
+        loop {
+            control = match control {
+                Control::Eval(expr, scope) => self.eval(expr, scope),
+                Control::Return(Object::Thunk(thunk)) => self.force(thunk),
+                Control::Return(value) => {
+                    if self.frames.len() == base {
+                        return value;
                     }
-                    Value::Struct(Rc::new(name.to_string()), Rc::new(map))
+
+                    let frame = self.frames.pop().unwrap();
+                    self.resume(frame, value)
                 }
-                Object::List(objects) => {
-                    let mut list = Vec::with_capacity(objects.len());
-                    for object in objects.iter() {
-                        list.push(self.value_of(object.clone()));
+            };
+        }
+    }
+
+    fn eval(&mut self, expr: &'ast typed::Expr<'ast>, scope: Scope<'ast>) -> Control<'ast> {
+        use typed::ExprKind;
+
+        match expr.kind {
+            ExprKind::Number(num) => Control::Return(Object::Number(num.0)),
+            ExprKind::String(s) => Control::Return(Object::String(Rc::new(s.0.to_string()))),
+            ExprKind::Bool(b) => Control::Return(Object::Bool(b)),
+            ExprKind::Unit => Control::Return(Object::Unit),
+            ExprKind::List(list) => {
+                let items = list
+                    .exprs
+                    .iter()
+                    .map(|expr| Object::Thunk(Rc::new(Thunk::new(expr, scope.clone()))))
+                    .collect();
+
+                Control::Return(Object::List(Rc::new(items)))
+            }
+            ExprKind::Ident(ident) => {
+                let object = match scope.try_get(ident.name) {
+                    Some(object) => object.clone(),
+                    None => {
+                        let f = self.fns[ident.name];
+                        Object::Lambda {
+                            params: f.params,
+                            body: f.body,
+                            scope: self.globals.clone(),
+                        }
                     }
-                    Value::List(Rc::new(list))
-                }
-                Object::Lambda { .. } => Value::Lambda,
-                Object::Unit => Value::Unit,
-                Object::NativeFn(native_fn) => Value::NativeFn(native_fn),
-                Object::Thunk(_) => unreachable!(),
+                };
+
+                Control::Return(object)
+            }
+            ExprKind::Unary { op, expr } => {
+                self.frames.push(Frame::Unary(op));
+                Control::Eval(expr, scope)
+            }
+            ExprKind::Binary { op, lhs, rhs, .. } => {
+                self.frames.push(Frame::BinaryRhs(op, rhs, scope.clone()));
+                Control::Eval(lhs, scope)
+            }
+            ExprKind::StructAccess { expr, ident } => {
+                self.frames.push(Frame::Access(ident.name));
+                Control::Eval(expr, scope)
+            }
+            ExprKind::Lambda { params, body } => Control::Return(Object::Lambda {
+                params,
+                body,
+                scope,
+            }),
+            ExprKind::Seq { bindings, expr } => Control::Eval(expr, scope.bind_all(bindings)),
+            ExprKind::Struct { name, fields } => {
+                let scope = scope.bind_all(fields);
+                let fields = fields
+                    .iter()
+                    .map(|bind| (bind.ident.name, scope.get(bind.ident.name).clone()))
+                    .collect();
+
+                Control::Return(Object::Struct(name.name, Rc::new(fields)))
+            }
+            ExprKind::App { lhs, rhs } => {
+                self.frames.push(Frame::App(rhs, scope.clone()));
+
+                Control::Eval(lhs, scope)
+            }
+            ExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.frames
+                    .push(Frame::If(then_expr, else_expr, scope.clone()));
+
+                Control::Eval(cond, scope)
             }
         }
     }
 
-    fn object_of(&self, value: &Value) -> Object<'ast> {
+    fn resume(&mut self, frame: Frame<'ast>, value: Object<'ast>) -> Control<'ast> {
+        match frame {
+            Frame::Update(thunk) => {
+                let _ = thunk.value.set(value.clone());
+                thunk.scope.take();
+
+                Control::Return(value)
+            }
+            Frame::Unary(op) => Control::Return(unary(op, value)),
+            Frame::BinaryRhs(op, rhs, scope) => {
+                self.frames.push(Frame::Binary(op, value));
+
+                Control::Eval(rhs, scope)
+            }
+            Frame::Binary(op, lhs) => Control::Return(binary(op, lhs, value)),
+            Frame::Access(name) => match value {
+                Object::Struct(_, fields) => Control::Return(fields[name].clone()),
+                _ => unreachable!(),
+            },
+            Frame::App(rhs, scope) => {
+                let arg = Object::Thunk(Rc::new(Thunk::new(rhs, scope)));
+                self.apply(value, arg)
+            }
+            Frame::If(then_expr, else_expr, scope) => match value {
+                Object::Bool(true) => Control::Eval(then_expr, scope),
+                Object::Bool(false) => Control::Eval(else_expr, scope),
+                _ => unreachable!(),
+            },
+        }
+    }
+
+    fn apply(&mut self, f: Object<'ast>, arg: Object<'ast>) -> Control<'ast> {
+        match f {
+            Object::Lambda {
+                params,
+                body,
+                scope,
+            } => {
+                let (param, rest) = params.split_first().unwrap();
+                let scope = scope.insert(param.ident.name, arg);
+
+                if rest.is_empty() {
+                    Control::Eval(body, scope)
+                } else {
+                    Control::Return(Object::Lambda {
+                        params: rest,
+                        body,
+                        scope,
+                    })
+                }
+            }
+            Object::NativeFn(native_fn) => {
+                let arg = self.value(arg);
+                let result = (native_fn.fun)(arg);
+
+                Control::Return(self.object(&result))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn force(&mut self, thunk: Rc<Thunk<'ast>>) -> Control<'ast> {
+        if let Some(value) = thunk.value.get() {
+            return Control::Return(value.clone());
+        }
+
+        let scope = thunk.scope.borrow().clone().unwrap();
+        let control = Control::Eval(thunk.expr, scope);
+        self.frames.push(Frame::Update(thunk));
+
+        control
+    }
+
+    fn value(&mut self, object: Object<'ast>) -> Value {
+        match self.run(Control::Return(object)) {
+            Object::Number(n) => Value::Number(n),
+            Object::String(s) => Value::String(s),
+            Object::Bool(b) => Value::Bool(b),
+            Object::Struct(name, fields) => {
+                let mut map = HashMap::with_capacity(fields.len());
+                for (key, field) in fields.iter() {
+                    map.insert(key.to_string(), self.value(field.clone()));
+                }
+
+                Value::Struct(Rc::new(name.to_string()), Rc::new(map))
+            }
+            Object::List(objects) => {
+                let list = objects.iter().map(|o| self.value(o.clone())).collect();
+                Value::List(Rc::new(list))
+            }
+            Object::Lambda { .. } => Value::Lambda,
+            Object::Unit => Value::Unit,
+            Object::NativeFn(native_fn) => Value::NativeFn(native_fn),
+            Object::Thunk(_) => unreachable!(),
+        }
+    }
+
+    fn object(&self, value: &Value) -> Object<'ast> {
         match value {
             Value::Number(n) => Object::Number(*n),
             Value::String(s) => Object::String(s.clone()),
@@ -196,382 +362,57 @@ impl<'ast> TreeWalker<'_, 'ast> {
             Value::Struct(name, fields) => {
                 let mut map = HashMap::with_capacity(fields.len());
                 for (key, field) in fields.iter() {
-                    map.insert(&*self.bump.alloc_str(key), self.object_of(field));
+                    map.insert(&*self.bump.alloc_str(key), self.object(field));
                 }
+
                 Object::Struct(self.bump.alloc_str(name), Rc::new(map))
             }
             Value::List(values) => {
-                Object::List(Rc::new(values.iter().map(|v| self.object_of(v)).collect()))
+                Object::List(Rc::new(values.iter().map(|v| self.object(v)).collect()))
             }
             Value::Lambda => unreachable!(),
             Value::Unit => Object::Unit,
             Value::NativeFn(native_fn) => Object::NativeFn(native_fn.clone()),
         }
     }
+}
 
-    #[inline]
-    unsafe fn force(&mut self, object: Object<'ast>) -> Object<'ast> {
-        unsafe {
-            match object {
-                Object::Thunk(thunk) => thunk.force(self),
-                _ => object,
-            }
-        }
-    }
-
-    #[inline]
-    fn scope(&self) -> &Scope<'ast> {
-        self.call_stack.last().unwrap()
-    }
-
-    #[inline]
-    fn scope_replace(&mut self, scope: Scope<'ast>) {
-        *self.call_stack.last_mut().unwrap() = scope;
-    }
-
-    #[inline]
-    fn scope_push(&mut self, scope: Scope<'ast>) {
-        self.call_stack.push(scope)
-    }
-
-    #[inline]
-    fn scope_pop(&mut self) -> Scope<'ast> {
-        self.call_stack.pop().unwrap()
-    }
-
-    #[inline]
-    fn stack_push(&mut self, object: Object<'ast>) {
-        self.stack.push(object)
-    }
-
-    #[inline]
-    fn stack_pop(&mut self) -> Object<'ast> {
-        self.stack.pop().unwrap()
+fn unary<'ast>(op: typed::UnaryOp, value: Object<'ast>) -> Object<'ast> {
+    match (op, value) {
+        (typed::UnaryOp::Neg, Object::Number(n)) => Object::Number(-n),
+        (typed::UnaryOp::Not, Object::Number(n)) => Object::Bool(n == 0.0),
+        (typed::UnaryOp::Not, Object::Bool(b)) => Object::Bool(!b),
+        _ => unreachable!(),
     }
 }
 
-impl<'ast> typed::Visitor<'ast> for TreeWalker<'_, 'ast> {
-    unsafe fn visit_program(&mut self, program: &typed::Program<'ast>) {
-        for f in program.fns.iter() {
-            self.fns.insert(f.name.name, *f);
-        }
+fn binary<'ast>(op: typed::BinaryOp, lhs: Object<'ast>, rhs: Object<'ast>) -> Object<'ast> {
+    use typed::BinaryOp::*;
 
-        self.globals = self.scope().clone();
-
-        unsafe { self.visit_expr(program.expr) }
+    match (lhs, rhs) {
+        (Object::Number(l), Object::Number(r)) => match op {
+            Add => Object::Number(l + r),
+            Sub => Object::Number(l - r),
+            Mul => Object::Number(l * r),
+            Div => Object::Number(l / r),
+            Eq => Object::Bool(l == r),
+            NotEq => Object::Bool(l != r),
+            Lt => Object::Bool(l < r),
+            Gt => Object::Bool(l > r),
+            LtEq => Object::Bool(l <= r),
+            GtEq => Object::Bool(l >= r),
+        },
+        (Object::String(l), Object::String(r)) => match op {
+            Add => Object::String(Rc::new(l.to_string() + &r)),
+            Eq => Object::Bool(l == r),
+            NotEq => Object::Bool(l != r),
+            _ => unreachable!(),
+        },
+        (Object::Bool(l), Object::Bool(r)) => match op {
+            Eq => Object::Bool(l == r),
+            NotEq => Object::Bool(l != r),
+            _ => unreachable!(),
+        },
+        _ => unreachable!(),
     }
-
-    unsafe fn visit_ident(&mut self, ident: &'ast typed::Ident<'ast>) {
-        unsafe {
-            // find lambda, assume global scope if not in scope
-            let val = match self.scope().try_get(ident.name) {
-                Some(v) => v.clone(),
-                None => {
-                    let f = self.fns[ident.name];
-                    Object::Lambda {
-                        params: f.params,
-                        body: f.body,
-                        scope: self.globals.clone(),
-                    }
-                }
-            };
-
-            let forced_val = self.force(val);
-            self.stack_push(forced_val);
-        }
-    }
-
-    unsafe fn visit_bind(&mut self, bind: &'ast typed::Bind<'ast>) {
-        let scope = self.scope().clone();
-
-        let thunk = Rc::new(Thunk::new(bind.expr, scope.clone()));
-        let new_scope = scope.insert(bind.ident.name, Object::Thunk(thunk));
-        self.scope_replace(new_scope);
-    }
-
-    unsafe fn visit_num(&mut self, num: &'ast typed::Num) {
-        self.stack_push(Object::Number(num.0));
-    }
-
-    unsafe fn visit_str(&mut self, str: &'ast typed::Str<'ast>) {
-        self.stack_push(Object::String(Rc::new(str.0.to_string())));
-    }
-
-    unsafe fn visit_bool(&mut self, b: bool) {
-        self.stack_push(Object::Bool(b));
-    }
-
-    unsafe fn visit_unit(&mut self) {
-        self.stack_push(Object::Unit);
-    }
-
-    unsafe fn visit_unary_op(&mut self, op: &'ast typed::UnaryOp, expr: &'ast typed::Expr<'ast>) {
-        unsafe {
-            self.visit_expr(expr);
-            let val = self.stack_pop();
-            let forced_val = self.force(val);
-
-            let result = match op {
-                typed::UnaryOp::Neg => match forced_val {
-                    Object::Number(n) => Object::Number(-n),
-                    _ => unreachable!(),
-                },
-                typed::UnaryOp::Not => match forced_val {
-                    Object::Number(n) => Object::Bool(n == 0.0),
-                    Object::Bool(b) => Object::Bool(!b),
-                    _ => unreachable!(),
-                },
-            };
-
-            self.stack_push(result);
-        }
-    }
-
-    unsafe fn visit_binary_op(
-        &mut self,
-        op: &'ast typed::BinaryOp,
-        lhs: &'ast typed::Expr<'ast>,
-        rhs: &'ast typed::Expr<'ast>,
-        ty: &'ast TypeId,
-    ) {
-        unsafe {
-            self.visit_expr(lhs);
-            self.visit_expr(rhs);
-            let rhs_val = self.stack_pop();
-            let rhs_forced = self.force(rhs_val);
-            let lhs_val = self.stack_pop();
-            let lhs_forced = self.force(lhs_val);
-
-            match self.types.kind(*ty) {
-                TypeKind::Number => {
-                    let l = if let Object::Number(n) = lhs_forced {
-                        n
-                    } else {
-                        std::hint::unreachable_unchecked()
-                    };
-                    let r = if let Object::Number(n) = rhs_forced {
-                        n
-                    } else {
-                        std::hint::unreachable_unchecked()
-                    };
-
-                    let result = match op {
-                        typed::BinaryOp::Add => Object::Number(l + r),
-                        typed::BinaryOp::Sub => Object::Number(l - r),
-                        typed::BinaryOp::Mul => Object::Number(l * r),
-                        typed::BinaryOp::Div => Object::Number(l / r),
-                        typed::BinaryOp::Eq => Object::Bool(l == r),
-                        typed::BinaryOp::NotEq => Object::Bool(l != r),
-                        typed::BinaryOp::Lt => Object::Bool(l < r),
-                        typed::BinaryOp::Gt => Object::Bool(l > r),
-                        typed::BinaryOp::LtEq => Object::Bool(l <= r),
-                        _ => std::hint::unreachable_unchecked(),
-                    };
-                    self.stack_push(result);
-                }
-                TypeKind::String => {
-                    let l = if let Object::String(s) = lhs_forced {
-                        s
-                    } else {
-                        std::hint::unreachable_unchecked()
-                    };
-                    let r = if let Object::String(s) = rhs_forced {
-                        s
-                    } else {
-                        std::hint::unreachable_unchecked()
-                    };
-
-                    let result = match op {
-                        typed::BinaryOp::Add => Object::String(Rc::new(l.to_string() + &r)),
-                        typed::BinaryOp::Eq => Object::Bool(l == r),
-                        typed::BinaryOp::NotEq => Object::Bool(l != r),
-                        _ => std::hint::unreachable_unchecked(),
-                    };
-                    self.stack_push(result);
-                }
-                TypeKind::Bool => {
-                    let l = if let Object::Bool(b) = lhs_forced {
-                        b
-                    } else {
-                        std::hint::unreachable_unchecked()
-                    };
-                    let r = if let Object::Bool(b) = rhs_forced {
-                        b
-                    } else {
-                        std::hint::unreachable_unchecked()
-                    };
-
-                    let result = match op {
-                        typed::BinaryOp::Eq => Object::Bool(l == r),
-                        typed::BinaryOp::NotEq => Object::Bool(l != r),
-                        _ => std::hint::unreachable_unchecked(),
-                    };
-                    self.stack_push(result);
-                }
-                _ => std::hint::unreachable_unchecked(),
-            }
-        }
-    }
-
-    unsafe fn visit_struct_expr(
-        &mut self,
-        fields: &'ast [typed::Bind<'ast>],
-        name: &'ast typed::TypeIdent<'ast>,
-    ) {
-        unsafe {
-            self.scope_push(self.scope().clone());
-
-            for bind in fields {
-                self.visit_bind(bind);
-            }
-
-            let final_scope = self.scope().clone();
-            let mut fields_map = HashMap::with_capacity(fields.len());
-            for bind in fields {
-                let val = final_scope.get(bind.ident.name).clone();
-                let forced_val = self.force(val);
-                fields_map.insert(bind.ident.name, forced_val);
-            }
-
-            self.scope_pop();
-            self.stack_push(Object::Struct(name.name, Rc::new(fields_map)));
-        }
-    }
-
-    unsafe fn visit_app(&mut self, lhs: &'ast typed::Expr<'ast>, rhs: &'ast typed::Expr<'ast>) {
-        unsafe {
-            self.visit_expr(lhs);
-            let val = self.stack_pop();
-            let forced_val = self.force(val);
-            let scope = self.scope().clone();
-            let arg_val = Object::Thunk(Rc::new(Thunk::new(rhs, scope)));
-
-            let result_val = match forced_val {
-                Object::Lambda {
-                    params,
-                    body,
-                    scope,
-                } => {
-                    let Some((param, rest)) = params.split_first() else {
-                        unreachable!()
-                    };
-                    let new_scope = scope.insert(param.ident.name, arg_val);
-
-                    if !rest.is_empty() {
-                        Object::Lambda {
-                            params: rest,
-                            body,
-                            scope: new_scope,
-                        }
-                    } else {
-                        self.scope_push(new_scope);
-                        self.visit_expr(body);
-                        let final_result = self.stack_pop();
-                        self.scope_pop();
-                        final_result
-                    }
-                }
-                Object::NativeFn(native_fn) => {
-                    let arg = self.value_of(arg_val);
-                    let result = (native_fn.fun)(arg);
-                    self.object_of(&result)
-                }
-                _ => {
-                    unreachable!();
-                }
-            };
-
-            self.stack_push(result_val);
-        }
-    }
-
-    unsafe fn visit_seq(
-        &mut self,
-        bindings: &'ast [typed::Bind<'ast>],
-        expr: &'ast typed::Expr<'ast>,
-    ) {
-        unsafe {
-            self.scope_push(self.scope().clone());
-
-            for binding in bindings {
-                self.visit_bind(binding);
-            }
-
-            self.visit_expr(expr);
-            let value = self.stack_pop();
-
-            self.scope_pop();
-
-            self.stack_push(value);
-        }
-    }
-
-    unsafe fn visit_lambda(
-        &mut self,
-        params: &'ast [typed::Param<'ast>],
-        body: &'ast typed::Expr<'ast>,
-    ) {
-        let lambda = Object::Lambda {
-            params,
-            body,
-            scope: self.scope().clone(),
-        };
-        self.stack_push(lambda);
-    }
-
-    unsafe fn visit_list(&mut self, list: &'ast typed::List<'ast>) {
-        let scope = self.scope().clone();
-        let result = list
-            .exprs
-            .iter()
-            .map(|expr| Object::Thunk(Rc::new(Thunk::new(expr, scope.clone()))))
-            .collect();
-        self.stack_push(Object::List(Rc::new(result)));
-    }
-
-    unsafe fn visit_struct_access(
-        &mut self,
-        expr: &'ast typed::Expr<'ast>,
-        ident: &'ast typed::Ident<'ast>,
-    ) {
-        unsafe {
-            self.visit_expr(expr);
-            let val = self.stack_pop();
-            let forced_val = self.force(val);
-            let result = match forced_val {
-                Object::Struct(_, map) => map.get(ident.name).cloned(),
-                _ => {
-                    unreachable!()
-                }
-            };
-
-            self.stack_push(result.unwrap());
-        }
-    }
-
-    unsafe fn visit_if_expr(
-        &mut self,
-        cond: &'ast typed::Expr<'ast>,
-        then_expr: &'ast typed::Expr<'ast>,
-        else_expr: &'ast typed::Expr<'ast>,
-    ) {
-        unsafe {
-            self.visit_expr(cond);
-            let cond_val = self.stack_pop();
-            let forced_cond = self.force(cond_val);
-
-            let is_truthy = match forced_cond {
-                Object::Bool(b) => b,
-                _ => unreachable!(),
-            };
-
-            if is_truthy {
-                self.visit_expr(then_expr);
-            } else {
-                self.visit_expr(else_expr);
-            }
-        }
-    }
-
-    unsafe fn visit_struct_def(&mut self, _struct_def: &'ast typed::StructDef<'ast>) {}
 }

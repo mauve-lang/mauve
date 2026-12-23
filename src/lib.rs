@@ -13,15 +13,14 @@ pub mod types;
 #[cfg(feature = "serde")]
 pub use serialize::de::from_str;
 
-#[cfg(feature = "impure")]
 pub use crate::target::eval::NativeFn;
 
 pub use crate::target::eval::Value;
 pub use crate::types::Type;
 
-#[cfg(feature = "impure")]
+use crate::target::eval::Eval;
+
 use std::collections::HashMap;
-#[cfg(feature = "impure")]
 use std::rc::Rc;
 
 /// run mauve program with pretty printed errors
@@ -31,7 +30,6 @@ pub fn run(source: &str) -> Result<Value, miette::Error> {
 }
 
 /// run mauve program with pretty printed errors and custom native functions
-#[cfg(feature = "impure")]
 pub fn run_with_native_functions(
     source: &str,
     native_functions: HashMap<String, NativeFn>,
@@ -60,19 +58,12 @@ pub fn eval(source: &str) -> Result<Value, Error> {
         checker.consume()?
     };
 
-    let result = unsafe {
-        use crate::ast::typed::Visitor;
-        use crate::target::eval::TreeWalker;
-        let mut walker = TreeWalker::new(&typed_ast.types, &bump);
-        walker.visit_program(&typed_ast);
-        walker.consume()
-    };
+    let result = Eval::new(&bump, HashMap::new()).eval_program(&typed_ast);
 
     Ok(result)
 }
 
 /// run mauve program with internal error type and custom native functions
-#[cfg(feature = "impure")]
 pub fn eval_with_native_functions(
     source: &str,
     native_functions: HashMap<String, NativeFn>,
@@ -112,13 +103,7 @@ pub fn eval_with_native_functions(
         .map(|(name, native_fn)| (name, Value::NativeFn(Rc::new(native_fn))))
         .collect();
 
-    let result = unsafe {
-        use crate::ast::typed::Visitor;
-        use crate::target::eval::TreeWalker;
-        let mut walker = TreeWalker::with_bindings(&typed_ast.types, &bump, native_fns);
-        walker.visit_program(&typed_ast);
-        walker.consume()
-    };
+    let result = Eval::new(&bump, native_fns).eval_program(&typed_ast);
 
     Ok(result)
 }
