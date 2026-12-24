@@ -55,9 +55,9 @@ call = "(" (expr ("," expr)* ","?)? ")" ;
 access = "." ident ;
 postfix = atom (call | access)* ;
 
-effect_path = "~" ident ("." ident)* ;
+context_path = "~" ident ("." ident)* ;
 
-atom = effect_path
+atom = context_path
      | ident
      | literal
      | group
@@ -69,7 +69,7 @@ if_expr = "if" expr "then" expr "else" expr ;
 lambda_param = ident constraint? ;
 lambda = "|" (lambda_param ("," lambda_param)*)? "|" ":" expr ;
 
-bind = "let" (ident | effect_path) constraint? "=" expr ;
+bind = "let" (ident | context_path) constraint? "=" expr ;
 assign = ident "=" expr ;
 
 stmt = bind
