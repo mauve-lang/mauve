@@ -91,9 +91,18 @@ pub struct FnDef<'ast> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct EffectDef<'ast> {
+    pub name: Ident<'ast>,
+    pub params: Vec<'ast, Param<'ast>>,
+    pub ret: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Program<'ast> {
     pub structs: Vec<'ast, StructDef<'ast>>,
     pub fns: Vec<'ast, FnDef<'ast>>,
+    pub effects: Vec<'ast, EffectDef<'ast>>,
     pub expr: &'ast Expr<'ast>,
 }
 

@@ -68,6 +68,10 @@ pub enum TokenKind {
 
     #[token("fn")]
     Fn,
+    #[token("ctl")]
+    Ctl,
+    #[token("effect")]
+    Effect,
     #[token("struct")]
     Struct,
     #[token("->")]

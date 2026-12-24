@@ -63,11 +63,13 @@ pub struct Parser<'src, 'ast> {
     current_token: Token,
     next_token: Token,
     bump: &'ast Bump,
+    type_vars: std::vec::Vec<&'ast str>,
 }
 
 pub struct Defs<'ast> {
     pub structs: Vec<'ast, untyped::StructDef<'ast>>,
     pub fns: Vec<'ast, untyped::FnDef<'ast>>,
+    pub effects: Vec<'ast, untyped::EffectDef<'ast>>,
 }
 
 impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
@@ -78,6 +80,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             current_token: Token::NONE,
             next_token: Token::NONE,
             bump,
+            type_vars: vec![],
         };
 
         parser.advance();
@@ -94,6 +97,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         Ok(untyped::Program {
             structs: defs.structs,
             fns: defs.fns,
+            effects: defs.effects,
             expr,
         })
     }
@@ -102,6 +106,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         let mut defs = Defs {
             structs: Vec::new_in(self.bump),
             fns: Vec::new_in(self.bump),
+            effects: Vec::new_in(self.bump),
         };
 
         loop {
@@ -109,6 +114,8 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                 defs.structs.push(self.struct_def()?);
             } else if self.check(&TokenKind::Fn) {
                 defs.fns.push(self.fn_def()?);
+            } else if self.check(&TokenKind::Effect) {
+                defs.effects.push(self.effect_def()?);
             } else {
                 break;
             }
@@ -311,6 +318,19 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                 let ty = self.type_expr()?;
                 self.expect(TokenKind::ParenR)?;
                 Ok(ty)
+            }
+            TokenKind::Ident => {
+                let name = self.ident()?.name;
+
+                let var = match self.type_vars.iter().position(|&var| var == name) {
+                    Some(var) => var,
+                    None => {
+                        self.type_vars.push(name);
+                        self.type_vars.len() - 1
+                    }
+                };
+
+                Ok(Type::Var(var as u32))
             }
             TokenKind::TypeIdent => self.type_ident(),
             TokenKind::BracketL => self.list_type(),
@@ -702,10 +722,56 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         Ok(untyped::StructField { ident, ty, span })
     }
 
+    fn effect_def(&mut self) -> Result<untyped::EffectDef<'ast>, Error> {
+        let start = self.expect(TokenKind::Effect)?.span.start;
+        //TODO: ctl effects
+        self.expect(TokenKind::Fn)?;
+
+        self.type_vars.clear();
+
+        let name = self.ident()?;
+        let params = self.fn_params(name.span)?;
+
+        self.expect(TokenKind::Arrow)?;
+
+        let ret = self.type_expr()?;
+        let end = self.expect(TokenKind::Semicolon)?.span.end;
+
+        Ok(untyped::EffectDef {
+            name,
+            params,
+            ret,
+            span: Span::new(start, end),
+        })
+    }
+
     fn fn_def(&mut self) -> Result<untyped::FnDef<'ast>, Error> {
         let start = self.expect(TokenKind::Fn)?.span.start;
 
         let name = self.ident()?;
+        let params = self.fn_params(name.span)?;
+
+        let ret = if self.check_consume(&TokenKind::Arrow).is_some() {
+            self.type_expr()?
+        } else {
+            Type::Unit
+        };
+
+        self.expect(TokenKind::Assign)?;
+        let body = self.expr()?;
+
+        let end = self.expect(TokenKind::Semicolon)?.span.end;
+
+        Ok(untyped::FnDef {
+            name,
+            params,
+            ret,
+            body,
+            span: Span::new(start, end),
+        })
+    }
+
+    fn fn_params(&mut self, span: Span) -> Result<Vec<'ast, Param<'ast>>, Error> {
         self.expect(TokenKind::ParenL)?;
 
         let mut params = Vec::new_in(self.bump);
@@ -733,8 +799,6 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         }
 
         if params.is_empty() {
-            let span = name.span;
-
             params.push(Param {
                 ident: Ident { name: "_", span },
                 constraint: Some(Type::Unit),
@@ -744,23 +808,6 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
         self.expect(TokenKind::ParenR)?;
 
-        let ret = if self.check_consume(&TokenKind::Arrow).is_some() {
-            self.type_expr()?
-        } else {
-            Type::Unit
-        };
-
-        self.expect(TokenKind::Assign)?;
-        let body = self.expr()?;
-
-        let end = self.expect(TokenKind::Semicolon)?.span.end;
-
-        Ok(untyped::FnDef {
-            name,
-            params,
-            ret,
-            body,
-            span: Span::new(start, end),
-        })
+        Ok(params)
     }
 }

@@ -283,6 +283,7 @@ fn named_fn_eval() {
         Value::Number(3.0)
     );
 }
+
 #[test]
 fn unit_type_expr() {
     assert_eval!(
@@ -291,5 +292,16 @@ fn unit_type_expr() {
             unit()
         ",
         Value::Unit
+    );
+}
+
+#[test]
+fn named_fn_generics() {
+    assert_eval!(
+        "
+            fn add(x: a, y: a) -> a = x + y;
+            add(1, 2)
+        ",
+        Value::Number(3.0)
     );
 }
