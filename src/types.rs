@@ -600,15 +600,16 @@ impl<'ast> TypeChecker<'ast> {
                 });
             }
 
+            let mut vars = Vec::new();
             let mut params: Vec<TypeId> = Vec::with_capacity(f.params.len());
             for p in f.params.iter() {
                 let constraint = p.constraint.as_ref().unwrap();
                 self.check_type(constraint, p.span)?;
-                params.push(self.lower_type(constraint, &mut Vec::new()));
+                params.push(self.lower_type(constraint, &mut vars));
             }
 
             self.check_type(&f.ret, f.name.span)?;
-            let ret = self.lower_type(&f.ret, &mut Vec::new());
+            let ret = self.lower_type(&f.ret, &mut vars);
 
             let mut ty = ret;
 
@@ -1086,11 +1087,12 @@ impl<'ast> TypeChecker<'ast> {
     ) -> Result<(), Error> {
         let ty_params = self.scope(|this| {
             let mut ty_params = BumpVec::with_capacity_in(params.len(), this.bump);
+            let mut vars = Vec::new();
             for param in params {
                 let tv = this.new_var();
                 if let Some(constraint) = &param.constraint {
                     this.check_type(constraint, param.ident.span)?;
-                    let constraint = this.lower_type(constraint, &mut Vec::new());
+                    let constraint = this.lower_type(constraint, &mut vars);
                     this.unify(tv, constraint, param.ident.span)?;
                 }
 

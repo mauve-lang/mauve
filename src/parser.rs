@@ -492,6 +492,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
     fn lambda(&mut self) -> Result<&'ast Expr<'ast>, Error> {
         let start = self.expect(TokenKind::Pipe)?.span.start;
+        self.type_vars.clear();
 
         let mut params = Vec::new_in(self.bump);
         if !self.check(&TokenKind::Pipe) {
@@ -695,6 +696,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
     fn struct_def(&mut self) -> Result<untyped::StructDef<'ast>, Error> {
         let start = self.expect(TokenKind::Struct)?.span.start;
+        self.type_vars.clear();
         let ident = self.expect(TokenKind::TypeIdent)?;
         let name = untyped::TypeIdent {
             name: &self.source[ident.span.range()],
@@ -756,6 +758,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
     fn fn_def(&mut self) -> Result<untyped::FnDef<'ast>, Error> {
         let start = self.expect(TokenKind::Fn)?.span.start;
+        self.type_vars.clear();
 
         let name = self.ident()?;
         let params = self.fn_params(name.span)?;
