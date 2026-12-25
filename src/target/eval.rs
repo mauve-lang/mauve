@@ -73,11 +73,25 @@ pub enum Object<'ast> {
     Thunk(Rc<Thunk<'ast>>),
     Unit,
     NativeFn(Rc<NativeFn>),
+    Effect {
+        name: &'ast str,
+        arity: usize,
+        args: Vec<Object<'ast>>,
+    },
 }
+
+#[derive(Debug)]
+pub struct Handler<'ast> {
+    value: Object<'ast>,
+    context: Context<'ast>,
+}
+
+type Context<'ast> = HashTrieMap<&'ast str, Rc<Handler<'ast>>>;
 
 #[derive(Debug, Clone, Default)]
 pub struct Scope<'ast> {
     vars: HashTrieMap<&'ast str, Object<'ast>>,
+    context: Context<'ast>,
 }
 
 impl<'ast> Scope<'ast> {
@@ -95,6 +109,18 @@ impl<'ast> Scope<'ast> {
     pub fn insert(&self, key: &'ast str, value: Object<'ast>) -> Self {
         Self {
             vars: self.vars.insert(key, value),
+            context: self.context.clone(),
+        }
+    }
+
+    fn handle(&self, name: &'ast str, handler: Handler<'ast>) -> Self {
+        self.with_context(self.context.insert(name, Rc::new(handler)))
+    }
+
+    fn with_context(&self, context: Context<'ast>) -> Self {
+        Self {
+            vars: self.vars.clone(),
+            context,
         }
     }
 
@@ -118,6 +144,7 @@ enum Frame<'ast> {
     Binary(typed::BinaryOp, Object<'ast>),
     Access(&'ast str),
     App(&'ast typed::Expr<'ast>, Scope<'ast>),
+    Arg(Object<'ast>, Context<'ast>),
     If(
         &'ast typed::Expr<'ast>,
         &'ast typed::Expr<'ast>,
@@ -229,7 +256,24 @@ impl<'ast> Eval<'ast> {
                 body,
                 scope,
             }),
-            ExprKind::Seq { bindings, expr } => Control::Eval(expr, scope.bind_all(bindings)),
+            ExprKind::Seq { stmts, expr } => {
+                let scope = stmts.iter().fold(scope, |scope, stmt| match stmt {
+                    typed::Stmt::Bind(bind) => {
+                        let thunk = Thunk::new(bind.expr, scope.clone());
+                        scope.insert(bind.ident.name, Object::Thunk(Rc::new(thunk)))
+                    }
+                    typed::Stmt::Handle(handle) => {
+                        let handler = Handler {
+                            value: Object::Thunk(Rc::new(Thunk::new(handle.expr, scope.clone()))),
+                            context: scope.context.clone(),
+                        };
+
+                        scope.handle(handle.ident.name, handler)
+                    }
+                });
+
+                Control::Eval(expr, scope)
+            }
             ExprKind::Struct { name, fields } => {
                 let scope = scope.bind_all(fields);
                 let fields = fields
@@ -254,6 +298,11 @@ impl<'ast> Eval<'ast> {
 
                 Control::Eval(cond, scope)
             }
+            ExprKind::Effect { ident, arity } => Control::Return(Object::Effect {
+                name: ident.name,
+                arity,
+                args: Vec::new(),
+            }),
         }
     }
 
@@ -277,9 +326,12 @@ impl<'ast> Eval<'ast> {
                 _ => unreachable!(),
             },
             Frame::App(rhs, scope) => {
+                let context = scope.context.clone();
                 let arg = Object::Thunk(Rc::new(Thunk::new(rhs, scope)));
-                self.apply(value, arg)
+
+                self.apply(value, arg, context)
             }
+            Frame::Arg(arg, context) => self.apply(value, arg, context),
             Frame::If(then_expr, else_expr, scope) => match value {
                 Object::Bool(true) => Control::Eval(then_expr, scope),
                 Object::Bool(false) => Control::Eval(else_expr, scope),
@@ -288,7 +340,12 @@ impl<'ast> Eval<'ast> {
         }
     }
 
-    fn apply(&mut self, f: Object<'ast>, arg: Object<'ast>) -> Control<'ast> {
+    fn apply(
+        &mut self,
+        f: Object<'ast>,
+        arg: Object<'ast>,
+        context: Context<'ast>,
+    ) -> Control<'ast> {
         match f {
             Object::Lambda {
                 params,
@@ -299,7 +356,7 @@ impl<'ast> Eval<'ast> {
                 let scope = scope.insert(param.ident.name, arg);
 
                 if rest.is_empty() {
-                    Control::Eval(body, scope)
+                    Control::Eval(body, scope.with_context(context))
                 } else {
                     Control::Return(Object::Lambda {
                         params: rest,
@@ -314,8 +371,38 @@ impl<'ast> Eval<'ast> {
 
                 Control::Return(self.object(&result))
             }
+            Object::Effect {
+                name,
+                arity,
+                mut args,
+            } => {
+                args.push(arg);
+                if args.len() < arity {
+                    Control::Return(Object::Effect { name, arity, args })
+                } else {
+                    self.perform(name, args, context)
+                }
+            }
             _ => unreachable!(),
         }
+    }
+
+    fn perform(
+        &mut self,
+        name: &str,
+        args: Vec<Object<'ast>>,
+        context: Context<'ast>,
+    ) -> Control<'ast> {
+        let handler = context
+            .get(name)
+            .unwrap_or_else(|| panic!("unhandled effect ~{name}"))
+            .clone();
+
+        for arg in args.into_iter().rev() {
+            self.frames.push(Frame::Arg(arg, handler.context.clone()));
+        }
+
+        Control::Return(handler.value.clone())
     }
 
     fn force(&mut self, thunk: Rc<Thunk<'ast>>) -> Control<'ast> {
@@ -347,7 +434,7 @@ impl<'ast> Eval<'ast> {
                 let list = objects.iter().map(|o| self.value(o.clone())).collect();
                 Value::List(Rc::new(list))
             }
-            Object::Lambda { .. } => Value::Lambda,
+            Object::Lambda { .. } | Object::Effect { .. } => Value::Lambda,
             Object::Unit => Value::Unit,
             Object::NativeFn(native_fn) => Value::NativeFn(native_fn),
             Object::Thunk(_) => unreachable!(),
