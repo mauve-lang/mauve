@@ -21,20 +21,26 @@ struct Package {
   dependencies: [Dependency],
 }
 
-let mk_dep = |name, version|: Dependency {
+effect fn version(name: String) -> String;
+
+let mk_dep = |name|: Dependency {
   name,
-  version,
+  version = ~version(name),
 };
 
-Package {
-  name = "mauve",
-  edition = "2024",
+(
+  let ~version = |name|: if name == "serde" then "1.0" else "*";
 
-  dependencies = [
-    mk_dep("logos", "*"),
-    mk_dep("serde", "*"),
-    mk_dep("miette", "*"),
-  ];
-}
+  Package {
+    name = "mauve",
+    edition = "2024",
+
+    dependencies = [
+      mk_dep("logos"),
+      mk_dep("serde"),
+      mk_dep("miette"),
+    ],
+  }
+)
 ```
 
