@@ -412,7 +412,9 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         let mut stmts = Vec::new_in(self.bump);
 
         loop {
-            let stmt = if self.check(&TokenKind::Let) {
+            let stmt = if self.check(&TokenKind::Let) && self.check_next(&TokenKind::Tilde) {
+                Stmt::Handle(self.handle()?)
+            } else if self.check(&TokenKind::Let) {
                 Stmt::Bind(self.bind()?)
             } else if self.check(&TokenKind::Ident) && self.check_next(&TokenKind::Assign) {
                 Stmt::Assign(self.assign()?)
@@ -571,6 +573,13 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             TokenKind::False => {
                 self.consume();
                 let expr: &'ast Expr<'ast> = self.bump.alloc(Expr::Bool(false));
+                Ok(expr)
+            }
+            TokenKind::Tilde => {
+                self.consume();
+                let ident = self.ident()?;
+
+                let expr: &'ast Expr<'ast> = self.bump.alloc(Expr::Effect(ident));
                 Ok(expr)
             }
             TokenKind::Ident => self.ident_expr(),
@@ -809,5 +818,21 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         self.expect(TokenKind::ParenR)?;
 
         Ok(params)
+    }
+
+    fn handle(&mut self) -> Result<untyped::Handle<'ast>, Error> {
+        let start = self.expect(TokenKind::Let)?.span;
+
+        self.expect(TokenKind::Tilde)?;
+        let ident = self.ident()?;
+
+        self.expect(TokenKind::Assign)?;
+        let expr = self.expr()?;
+
+        Ok(untyped::Handle {
+            ident,
+            expr,
+            span: start.to(expr.span()),
+        })
     }
 }

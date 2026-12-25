@@ -62,6 +62,14 @@ pub struct FnDef<'ast> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffectDef<'ast> {
+    pub name: Ident<'ast>,
+    pub params: &'ast [Param<'ast>],
+    pub ret: TypeId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bind<'ast> {
     pub ident: Ident<'ast>,
     pub expr: &'ast Expr<'ast>,
@@ -102,6 +110,19 @@ pub struct Expr<'ast> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Handle<'ast> {
+    pub ident: Ident<'ast>,
+    pub expr: &'ast Expr<'ast>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stmt<'ast> {
+    Bind(Bind<'ast>),
+    Handle(Handle<'ast>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ExprKind<'ast> {
     Number(Num),
     String(Str<'ast>),
@@ -128,7 +149,7 @@ pub enum ExprKind<'ast> {
         body: &'ast Expr<'ast>,
     },
     Seq {
-        bindings: &'ast [Bind<'ast>],
+        stmts: &'ast [Stmt<'ast>],
         expr: &'ast Expr<'ast>,
     },
     Struct {
@@ -143,5 +164,9 @@ pub enum ExprKind<'ast> {
         cond: &'ast Expr<'ast>,
         then_expr: &'ast Expr<'ast>,
         else_expr: &'ast Expr<'ast>,
+    },
+    Effect {
+        ident: Ident<'ast>,
+        arity: usize,
     },
 }

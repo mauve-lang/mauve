@@ -1,12 +1,13 @@
 use crate::ast::untyped::{
-    Assign, BinaryOp, Bind, Expr, Ident, List, Num, Param, Program, Stmt, Str, UnaryOp, Visitor,
+    Assign, BinaryOp, Bind, EffectDef, Expr, Handle, Ident, List, Num, Param, Program, Stmt, Str,
+    UnaryOp,
 };
 use crate::ast::{typed, untyped};
 use crate::span::Span;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BumpVec;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
@@ -98,6 +99,7 @@ pub enum TypeKind<'ast> {
     Var(u32),
     Lambda(TypeId, TypeId),
     List(TypeId),
+    Rigid(u32),
     Struct(&'ast str),
     Number,
     String,
@@ -165,6 +167,11 @@ impl<'ast> Types<'ast> {
         self.push(TypeKind::Var(var))
     }
 
+    fn new_rigid(&mut self) -> TypeId {
+        let id = self.kinds.len() as u32;
+        self.push(TypeKind::Rigid(id))
+    }
+
     pub fn resolve(&self, mut ty: TypeId) -> TypeId {
         while let TypeKind::Var(var) = self.kinds[ty.0 as usize]
             && let Some(binding) = self.vars[var as usize].binding
@@ -181,6 +188,7 @@ impl<'ast> Types<'ast> {
     pub fn to_type(&self, ty: TypeId) -> Type {
         match self.kind(ty) {
             TypeKind::Var(var) => Type::Var(var),
+            TypeKind::Rigid(id) => Type::Var(id),
             TypeKind::Lambda(arg, ret) => {
                 Type::Lambda(Box::new(self.to_type(arg)), Box::new(self.to_type(ret)))
             }
@@ -296,6 +304,7 @@ pub struct TypeChecker<'ast> {
     struct_defs: HashMap<&'ast str, typed::StructDef<'ast>>,
     structs: &'ast [typed::StructDef<'ast>],
     fns: &'ast [typed::FnDef<'ast>],
+    effects: HashMap<&'ast str, &'ast untyped::EffectDef<'ast>>,
     level: u32,
     last_expr: Option<typed::Expr<'ast>>,
     last_binding: Option<typed::Bind<'ast>>,
@@ -310,6 +319,7 @@ impl<'ast> TypeChecker<'ast> {
             struct_defs: HashMap::new(),
             structs: &[],
             fns: &[],
+            effects: HashMap::new(),
             level: 0,
             last_expr: None,
             last_binding: None,
@@ -479,19 +489,75 @@ impl<'ast> TypeChecker<'ast> {
         if scheme.vars.is_empty() {
             return scheme.ty;
         }
+
         let subst: Vec<(u32, TypeId)> = scheme
             .vars
             .iter()
             .map(|&var| (var, self.new_var()))
             .collect();
+
         self.types.substitute(scheme.ty, &subst)
     }
-}
 
-impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
-    type Err = Error;
+    fn effect(&mut self, ident: &untyped::Ident) -> Result<&'ast untyped::EffectDef<'ast>, Error> {
+        self.effects
+            .get(ident.name)
+            .copied()
+            .ok_or_else(|| Error::UndefinedIdent {
+                name: format!("~{}", ident.name),
+                span: ident.span.into(),
+            })
+    }
 
-    fn visit_program(&mut self, program: &'ast Program<'ast>) -> Result<(), Self::Err> {
+    fn effect_signature(&mut self, effect: &EffectDef, rigid: bool) -> (Vec<TypeId>, TypeId) {
+        let mut vars = Vec::new();
+        let params = effect
+            .params
+            .iter()
+            .map(|param| self.lower_type(param.constraint.as_ref().unwrap(), &mut vars))
+            .collect();
+
+        let ret = self.lower_type(&effect.ret, &mut vars);
+
+        if rigid {
+            for (_, ty) in vars {
+                if let TypeKind::Var(var) = self.types.kind(ty) {
+                    let rigid = self.types.new_rigid();
+                    self.types.vars[var as usize].binding = Some(rigid);
+                }
+            }
+        }
+
+        (params, ret)
+    }
+
+    fn lambda_type(&mut self, params: &[TypeId], ret: TypeId) -> TypeId {
+        params.iter().rev().fold(ret, |ret, &param| {
+            self.types.intern(TypeKind::Lambda(param, ret))
+        })
+    }
+
+    fn visit_handle(&mut self, handle: &'ast Handle<'ast>) -> Result<typed::Handle<'ast>, Error> {
+        let effect = self.effect(&handle.ident)?;
+        self.visit_expr(handle.expr)?;
+        let expr = self.alloc_expr();
+
+        let (params, ret) = self.effect_signature(effect, true);
+        let ty = self.lambda_type(&params, ret);
+        self.unify(expr.ty, ty, handle.span)?;
+
+        Ok(typed::Handle {
+            ident: typed::Ident {
+                name: handle.ident.name,
+                span: handle.ident.span,
+                ty,
+            },
+            expr,
+            span: handle.span,
+        })
+    }
+
+    pub fn visit_program(&mut self, program: &'ast Program<'ast>) -> Result<(), Error> {
         let mut structs = BumpVec::with_capacity_in(program.structs.len(), self.bump);
         for s in program.structs.iter() {
             self.visit_struct_def(s)?;
@@ -503,6 +569,23 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
             for field in s.fields.iter() {
                 self.check_type(&field.ty, field.span)?;
             }
+        }
+
+        // effect signatures
+        for e in program.effects.iter() {
+            if self.effects.insert(e.name.name, e).is_some() {
+                return Err(Error::DuplicateDef {
+                    name: e.name.name.to_string(),
+                    span: e.span.into(),
+                });
+            }
+
+            for p in e.params.iter() {
+                let constraint = p.constraint.as_ref().unwrap();
+                self.check_type(constraint, p.span)?;
+            }
+
+            self.check_type(&e.ret, e.name.span)?;
         }
 
         let mut fn_ty_sigs = Vec::with_capacity(program.fns.len());
@@ -582,7 +665,54 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         self.visit_expr(program.expr)
     }
 
-    fn visit_ident(&mut self, ident: &'ast Ident<'ast>) -> Result<(), Self::Err> {
+    fn visit_expr(&mut self, expr: &'ast Expr<'ast>) -> Result<(), Error> {
+        match expr {
+            Expr::Number(n) => self.visit_num(n),
+            Expr::String(s) => self.visit_str(s),
+            Expr::Bool(b) => self.visit_bool(*b),
+            Expr::Unary { op, expr, span: _ } => self.visit_unary_op(op, expr),
+            Expr::Binary {
+                op,
+                lhs,
+                rhs,
+                span: _,
+            } => self.visit_binary_op(op, lhs, rhs),
+            Expr::Lambda {
+                params,
+                body,
+                span: _,
+            } => self.visit_lambda(params, body),
+            Expr::Seq {
+                stmts,
+                expr,
+                span: _,
+            } => self.visit_seq(stmts, expr),
+            Expr::Struct {
+                type_name,
+                fields,
+                span: _,
+            } => self.visit_struct_expr(type_name, fields),
+            Expr::App { lhs, rhs, span: _ } => self.visit_app(lhs, rhs),
+            Expr::Ident(ident) => self.visit_ident(ident),
+            Expr::List(list) => self.visit_list(list),
+            Expr::StructAccess {
+                expr,
+                ident,
+                span: _,
+            } => self.visit_struct_access(expr, ident),
+            Expr::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+                span: _,
+            } => self.visit_if_expr(cond, then_expr, else_expr),
+            Expr::Unit(span) => self.visit_unit(*span),
+            Expr::TypeIdent(_) => todo!(),
+            Expr::Effect(ident) => self.visit_effect(ident),
+        }
+    }
+
+    fn visit_ident(&mut self, ident: &'ast Ident<'ast>) -> Result<(), Error> {
         let Some(scheme) = self.scope.get(ident.name) else {
             return Err(Error::UndefinedIdent {
                 name: ident.name.to_string(),
@@ -603,7 +733,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_bind(&mut self, bind: &'ast untyped::Bind<'ast>) -> Result<(), Self::Err> {
+    fn visit_bind(&mut self, bind: &'ast untyped::Bind<'ast>) -> Result<(), Error> {
         let (expr, ty) = self.level(|this| {
             this.visit_expr(bind.expr)?;
             let expr = this.take_expr();
@@ -635,7 +765,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_assign(&mut self, assign: &'ast Assign<'ast>) -> Result<(), Self::Err> {
+    fn visit_assign(&mut self, assign: &'ast Assign<'ast>) -> Result<(), Error> {
         let Some(scheme) = self.scope.get(assign.ident.name) else {
             return Err(Error::UndefinedIdent {
                 name: assign.ident.name.to_string(),
@@ -668,7 +798,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_num(&mut self, num: &'ast Num) -> Result<(), Self::Err> {
+    fn visit_num(&mut self, num: &'ast Num) -> Result<(), Error> {
         self.set_expr(
             typed::ExprKind::Number(typed::Num(num.0, num.1, Types::NUMBER)),
             num.1,
@@ -677,7 +807,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_str(&mut self, s: &'ast Str<'ast>) -> Result<(), Self::Err> {
+    fn visit_str(&mut self, s: &'ast Str<'ast>) -> Result<(), Error> {
         self.set_expr(
             typed::ExprKind::String(typed::Str(s.0, s.1, Types::STRING)),
             s.1,
@@ -686,21 +816,17 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_bool(&mut self, b: bool) -> Result<(), Self::Err> {
+    fn visit_bool(&mut self, b: bool) -> Result<(), Error> {
         self.set_expr(typed::ExprKind::Bool(b), Span::default(), Types::BOOL);
         Ok(())
     }
 
-    fn visit_unit(&mut self, span: Span) -> Result<(), Self::Err> {
+    fn visit_unit(&mut self, span: Span) -> Result<(), Error> {
         self.set_expr(typed::ExprKind::Unit, span, Types::UNIT);
         Ok(())
     }
 
-    fn visit_unary_op(
-        &mut self,
-        op: &'ast UnaryOp,
-        expr: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err> {
+    fn visit_unary_op(&mut self, op: &'ast UnaryOp, expr: &'ast Expr<'ast>) -> Result<(), Error> {
         self.visit_expr(expr)?;
         let ty_expr = self.alloc_expr();
 
@@ -729,7 +855,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         op: &'ast BinaryOp,
         lhs: &'ast Expr<'ast>,
         rhs: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err> {
+    ) -> Result<(), Error> {
         self.visit_expr(lhs)?;
         let ty_lhs = self.alloc_expr();
         self.visit_expr(rhs)?;
@@ -791,7 +917,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         &mut self,
         type_name: &'ast untyped::TypeIdent<'ast>,
         fields: &'ast [Bind<'ast>],
-    ) -> Result<(), Self::Err> {
+    ) -> Result<(), Error> {
         let Some(struct_def) = self.struct_defs.get(type_name.name).copied() else {
             return Err(Error::UnknownType {
                 name: type_name.name.to_string(),
@@ -849,7 +975,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
     fn visit_struct_def(
         &mut self,
         struct_def: &'ast untyped::StructDef<'ast>,
-    ) -> Result<(), Self::Err> {
+    ) -> Result<(), Error> {
         let name = struct_def.name.name;
         if self.struct_defs.contains_key(name) {
             return Err(Error::DuplicateDef {
@@ -893,25 +1019,34 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         &mut self,
         stmts: &'ast [Stmt<'ast>],
         expr: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err> {
-        let ty_bindings = self.scope(|this| {
-            let mut ty_bindings = BumpVec::with_capacity_in(stmts.len(), this.bump);
+    ) -> Result<(), Error> {
+        let ty_stmts = self.scope(|this| {
+            let mut ty_stmts = BumpVec::with_capacity_in(stmts.len(), this.bump);
             for stmt in stmts {
-                match stmt {
-                    Stmt::Bind(bind) => this.visit_bind(bind)?,
-                    Stmt::Assign(assign) => this.visit_assign(assign)?,
-                }
-                ty_bindings.push(this.last_binding.take().unwrap());
+                let ty_stmt = match stmt {
+                    Stmt::Bind(bind) => {
+                        this.visit_bind(bind)?;
+                        typed::Stmt::Bind(this.last_binding.take().unwrap())
+                    }
+                    Stmt::Assign(assign) => {
+                        this.visit_assign(assign)?;
+                        typed::Stmt::Bind(this.last_binding.take().unwrap())
+                    }
+                    Stmt::Handle(handle) => typed::Stmt::Handle(this.visit_handle(handle)?),
+                };
+
+                ty_stmts.push(ty_stmt);
             }
 
             this.visit_expr(expr)?;
-            Ok(ty_bindings)
+            Ok(ty_stmts)
         })?;
+
         let ty_expr = self.alloc_expr();
 
         self.set_expr(
             typed::ExprKind::Seq {
-                bindings: ty_bindings.into_bump_slice(),
+                stmts: ty_stmts.into_bump_slice(),
                 expr: ty_expr,
             },
             stmts
@@ -923,7 +1058,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_app(&mut self, lhs: &'ast Expr<'ast>, rhs: &'ast Expr<'ast>) -> Result<(), Self::Err> {
+    fn visit_app(&mut self, lhs: &'ast Expr<'ast>, rhs: &'ast Expr<'ast>) -> Result<(), Error> {
         self.visit_expr(lhs)?;
         let ty_lhs = self.alloc_expr();
         self.visit_expr(rhs)?;
@@ -948,7 +1083,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         &mut self,
         params: &'ast [Param<'ast>],
         body: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err> {
+    ) -> Result<(), Error> {
         let ty_params = self.scope(|this| {
             let mut ty_params = BumpVec::with_capacity_in(params.len(), this.bump);
             for param in params {
@@ -995,7 +1130,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_list(&mut self, list: &'ast List<'ast>) -> Result<(), Self::Err> {
+    fn visit_list(&mut self, list: &'ast List<'ast>) -> Result<(), Error> {
         let elem_ty = self.new_var();
         let mut ty_exprs = BumpVec::with_capacity_in(list.exprs.len(), self.bump);
 
@@ -1023,7 +1158,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         &mut self,
         expr: &'ast Expr<'ast>,
         ident: &'ast Ident<'ast>,
-    ) -> Result<(), Self::Err> {
+    ) -> Result<(), Error> {
         self.visit_expr(expr)?;
         let ty_expr = self.alloc_expr();
 
@@ -1076,7 +1211,7 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         cond: &'ast Expr<'ast>,
         then_expr: &'ast Expr<'ast>,
         else_expr: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err> {
+    ) -> Result<(), Error> {
         self.visit_expr(cond)?;
         let ty_cond = self.alloc_expr();
         self.unify(ty_cond.ty, Types::BOOL, cond.span())?;
@@ -1099,7 +1234,24 @@ impl<'ast> Visitor<'ast> for TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_type(&mut self, _ty: &'ast Type) -> Result<(), Self::Err> {
+    fn visit_effect(&mut self, ident: &'ast Ident<'ast>) -> Result<(), Error> {
+        let effect = self.effect(ident)?;
+        let (params, ret) = self.effect_signature(effect, false);
+        let ty = self.lambda_type(&params, ret);
+
+        self.set_expr(
+            typed::ExprKind::Effect {
+                ident: typed::Ident {
+                    name: ident.name,
+                    span: ident.span,
+                    ty,
+                },
+                arity: params.len(),
+            },
+            ident.span,
+            ty,
+        );
+
         Ok(())
     }
 }

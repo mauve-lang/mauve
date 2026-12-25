@@ -152,6 +152,18 @@ mod io {
 fn build(pkg: Package) -> Path with io = ...;
 ```
 
+generic structs
+
+```
+struct Config a {
+  arr: [a],
+};
+
+Config Number {
+  arr = [10, 10],
+}
+```
+
 # influences
 - Nix/NixOS
 - Rust

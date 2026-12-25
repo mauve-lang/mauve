@@ -49,6 +49,7 @@ pub struct Assign<'ast> {
 pub enum Stmt<'ast> {
     Bind(Bind<'ast>),
     Assign(Assign<'ast>),
+    Handle(Handle<'ast>),
 }
 
 impl Stmt<'_> {
@@ -56,6 +57,7 @@ impl Stmt<'_> {
         match self {
             Stmt::Bind(binding) => binding.span,
             Stmt::Assign(assign) => assign.span,
+            Stmt::Handle(handle) => handle.span,
         }
     }
 }
@@ -95,6 +97,13 @@ pub struct EffectDef<'ast> {
     pub name: Ident<'ast>,
     pub params: Vec<'ast, Param<'ast>>,
     pub ret: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handle<'ast> {
+    pub ident: Ident<'ast>,
+    pub expr: &'ast Expr<'ast>,
     pub span: Span,
 }
 
@@ -169,6 +178,7 @@ pub enum Expr<'ast> {
         else_expr: &'ast Expr<'ast>,
         span: Span,
     },
+    Effect(Ident<'ast>),
 }
 
 impl<'ast> Expr<'ast> {
@@ -189,6 +199,7 @@ impl<'ast> Expr<'ast> {
             Expr::IfExpr { span, .. } => *span,
             Expr::TypeIdent(TypeIdent { span, .. }) => *span,
             Expr::Unit(span) => *span,
+            Expr::Effect(ident) => ident.span,
         }
     }
 }
@@ -241,110 +252,4 @@ impl BinaryOp {
             BinaryOp::GtEq => TokenKind::GtEq,
         }
     }
-}
-
-pub trait Visitor<'ast>: Sized {
-    type Err;
-
-    fn visit_program(&mut self, program: &'ast Program<'ast>) -> Result<(), Self::Err> {
-        for s in &program.structs {
-            self.visit_struct_def(s)?;
-        }
-        self.visit_expr(program.expr)
-    }
-
-    fn visit_expr(&mut self, expr: &'ast Expr<'ast>) -> Result<(), Self::Err> {
-        match expr {
-            Expr::Number(n) => self.visit_num(n),
-            Expr::String(s) => self.visit_str(s),
-            Expr::Bool(b) => self.visit_bool(*b),
-            Expr::Unary { op, expr, span: _ } => self.visit_unary_op(op, expr),
-            Expr::Binary {
-                op,
-                lhs,
-                rhs,
-                span: _,
-            } => self.visit_binary_op(op, lhs, rhs),
-            Expr::Lambda {
-                params,
-                body,
-                span: _,
-            } => self.visit_lambda(params, body),
-            Expr::Seq {
-                stmts,
-                expr,
-                span: _,
-            } => self.visit_seq(stmts, expr),
-            Expr::Struct {
-                type_name,
-                fields,
-                span: _,
-            } => self.visit_struct_expr(type_name, fields),
-            Expr::App { lhs, rhs, span: _ } => self.visit_app(lhs, rhs),
-            Expr::Ident(ident) => self.visit_ident(ident),
-            Expr::List(list) => self.visit_list(list),
-            Expr::StructAccess {
-                expr,
-                ident,
-                span: _,
-            } => self.visit_struct_access(expr, ident),
-            Expr::IfExpr {
-                cond,
-                then_expr,
-                else_expr,
-                span: _,
-            } => self.visit_if_expr(cond, then_expr, else_expr),
-            Expr::Unit(span) => self.visit_unit(*span),
-            Expr::TypeIdent(_) => todo!(),
-        }
-    }
-
-    fn visit_ident(&mut self, ident: &'ast Ident<'ast>) -> Result<(), Self::Err>;
-    fn visit_bind(&mut self, bind: &'ast Bind<'ast>) -> Result<(), Self::Err>;
-    fn visit_assign(&mut self, assign: &'ast Assign<'ast>) -> Result<(), Self::Err>;
-    fn visit_num(&mut self, num: &'ast Num) -> Result<(), Self::Err>;
-    fn visit_str(&mut self, str: &'ast Str<'ast>) -> Result<(), Self::Err>;
-    fn visit_bool(&mut self, b: bool) -> Result<(), Self::Err>;
-    fn visit_unary_op(
-        &mut self,
-        op: &'ast UnaryOp,
-        expr: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err>;
-    fn visit_binary_op(
-        &mut self,
-        op: &'ast BinaryOp,
-        lhs: &'ast Expr<'ast>,
-        rhs: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err>;
-    fn visit_struct_expr(
-        &mut self,
-        type_name: &'ast TypeIdent<'ast>,
-        fields: &'ast [Bind<'ast>],
-    ) -> Result<(), Self::Err>;
-    fn visit_struct_def(&mut self, struct_def: &'ast StructDef<'ast>) -> Result<(), Self::Err>;
-    fn visit_seq(
-        &mut self,
-        stmts: &'ast [Stmt<'ast>],
-        expr: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err>;
-    fn visit_app(&mut self, lhs: &'ast Expr<'ast>, rhs: &'ast Expr<'ast>) -> Result<(), Self::Err>;
-    fn visit_lambda(
-        &mut self,
-        params: &'ast [Param<'ast>],
-        body: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err>;
-    fn visit_list(&mut self, list: &'ast List<'ast>) -> Result<(), Self::Err>;
-    fn visit_struct_access(
-        &mut self,
-        expr: &'ast Expr<'ast>,
-        ident: &'ast Ident<'ast>,
-    ) -> Result<(), Self::Err>;
-    fn visit_if_expr(
-        &mut self,
-        cond: &'ast Expr<'ast>,
-        then_expr: &'ast Expr<'ast>,
-        else_expr: &'ast Expr<'ast>,
-    ) -> Result<(), Self::Err>;
-    fn visit_type(&mut self, ty: &'ast Type) -> Result<(), Self::Err>;
-    fn visit_unit(&mut self, span: Span) -> Result<(), Self::Err>;
 }

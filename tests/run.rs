@@ -305,3 +305,14 @@ fn named_fn_generics() {
         Value::Number(3.0)
     );
 }
+
+#[test]
+fn effect_def() {
+    assert_eval!(
+        "
+            effect fn get_env(x: String) -> a;
+            3
+        ",
+        Value::Number(3.0)
+    );
+}

@@ -77,6 +77,9 @@ pub enum TokenKind {
     #[token("->")]
     Arrow,
 
+    #[token("~")]
+    Tilde,
+
     #[regex(r#""([^"\\]|\\.)*""#)]
     String,
     #[regex(r"[A-Z][a-zA-Z0-9_]*")]
