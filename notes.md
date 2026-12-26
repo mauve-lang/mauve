@@ -152,15 +152,22 @@ mod io {
 fn build(pkg: Package) -> Path with io = ...;
 ```
 
-generic structs
+generic structs.
+Using type application syntax. Same as function application.
+also partial application/currying for it could be interesting later?
 
+array type expr could be made ``[len](ty)`` to be consistent with the idea of type application.
+
+but this is the main idea for now:
 ```
-struct Config a {
+struct Config(a, b) {
   arr: [a],
+  name: b,
 };
 
-Config Number {
+Config(Number, String) {
   arr = [10, 10],
+  name = "forsen",
 }
 ```
 
