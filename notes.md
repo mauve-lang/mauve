@@ -107,7 +107,7 @@ mod toolchain {
 let openssl = ||: Package {name = "openssl", builder = ~toolchain.cc().name, ...};
 
 let pkgs = ||: (
-  # this should be a hashmap instead
+  // this should be a hashmap instead
   Pkgs { openssl = openssl() }
 );
 
@@ -170,6 +170,34 @@ Config(Number, String) {
   name = "forsen",
 }
 ```
+
+# natives
+
+natives get declared in std with a native keyword and the host provides the implementation.
+you can pick to expose the native directly with pub/whatever syntax it ends up being.
+so theres no globals. natives are just functions which get "injected" into the module.
+
+```
+// std/io
+native effect read;
+native effect write;
+
+native fn print_raw(s: String) -> () with write;
+pub fn print(s: String) -> () with write = print_raw(s);
+
+// std/math
+pub native fn sqrt(x: Number) -> Number;
+```
+
+native effects are effects without any handler.
+the host decides if they are allowed or not.
+it could could allow read but not write for example.
+natives like sqrt dont have any effects so they are pure and can still be lazy.
+
+effects the compiler knows about like div and mut (and maybe alloc later) live in core.
+core is always there even without std, std just depends on it.
+the compiler finds them by path like ``core.div`` and the prelude re-exports them so you just write ``with div``.
+i thought about putting natives in ~ too, but ~ should only be for stuff the caller provides.
 
 # influences
 - Nix/NixOS
