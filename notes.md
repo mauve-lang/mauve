@@ -192,7 +192,6 @@ pub native fn sqrt(x: Number) -> Number;
 native effects are effects without any handler.
 the host decides if they are allowed or not.
 it could could allow read but not write for example.
-natives like sqrt dont have any effects so they are pure and can still be lazy.
 
 effects the compiler knows about like div and mut (and maybe alloc later) live in core.
 core is always there even without std, std just depends on it.
