@@ -1,3 +1,4 @@
+use crate::ast::EffectKind;
 use crate::ast::untyped::{
     self, Assign, BinaryOp, Bind, Expr, Ident, List, Num, Param, Stmt, Str, UnaryOp,
 };
@@ -735,8 +736,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
     fn effect_def(&mut self) -> Result<untyped::EffectDef<'ast>, Error> {
         let start = self.expect(TokenKind::Effect)?.span.start;
-        //TODO: ctl effects
-        self.expect(TokenKind::Fn)?;
+        let kind = self.effect_kind()?;
 
         self.type_vars.clear();
 
@@ -749,11 +749,21 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         let end = self.expect(TokenKind::Semicolon)?.span.end;
 
         Ok(untyped::EffectDef {
+            kind,
             name,
             params,
             ret,
             span: Span::new(start, end),
         })
+    }
+
+    fn effect_kind(&mut self) -> Result<EffectKind, Error> {
+        if self.check_consume(&TokenKind::Ctl).is_some() {
+            return Ok(EffectKind::Ctl);
+        }
+
+        self.expect(TokenKind::Fn)?;
+        Ok(EffectKind::Fn)
     }
 
     fn fn_def(&mut self) -> Result<untyped::FnDef<'ast>, Error> {

@@ -316,3 +316,17 @@ fn effect_def() {
         Value::Number(3.0)
     );
 }
+
+#[test]
+fn ctl_effect() {
+    assert_eval!(
+        "
+            effect ctl double(x: Number) -> Number;
+            (
+                let ~double = |x, k|: k(x * 2);
+                ~double(10) + 1
+            )
+        ",
+        Value::Number(21.0)
+    );
+}

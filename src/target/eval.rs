@@ -1,4 +1,4 @@
-use crate::ast::typed;
+use crate::ast::{EffectKind, typed};
 use crate::types::Type;
 use bumpalo::Bump;
 use rpds::HashTrieMap;
@@ -59,10 +59,12 @@ pub enum Object<'ast> {
         arity: usize,
         args: Vec<Object<'ast>>,
     },
+    Continuation(Rc<[Frame<'ast>]>),
 }
 
 #[derive(Debug)]
 pub struct Handler<'ast> {
+    kind: EffectKind,
     value: Object<'ast>,
     context: Context<'ast>,
 }
@@ -94,8 +96,8 @@ impl<'ast> Scope<'ast> {
         }
     }
 
-    fn handle(&self, name: &'ast str, handler: Handler<'ast>) -> Self {
-        self.with_context(self.context.insert(name, Rc::new(handler)))
+    fn handle(&self, name: &'ast str, handler: Rc<Handler<'ast>>) -> Self {
+        self.with_context(self.context.insert(name, handler))
     }
 
     fn with_context(&self, context: Context<'ast>) -> Self {
@@ -111,14 +113,15 @@ enum Control<'ast> {
     Return(Object<'ast>),
 }
 
-enum Frame<'ast> {
+#[derive(Debug, Clone)]
+pub enum Frame<'ast> {
     Unary(typed::UnaryOp),
     BinaryRhs(typed::BinaryOp, &'ast typed::Expr<'ast>, Scope<'ast>),
     Binary(typed::BinaryOp, Object<'ast>),
     Access(&'ast str),
-    AppRhs(&'ast typed::Expr<'ast>, Scope<'ast>),
-    App(Object<'ast>, Context<'ast>),
-    Arg(Object<'ast>, Context<'ast>),
+    App(&'ast typed::Expr<'ast>, Scope<'ast>),
+    AppEvalArgs(Object<'ast>, Context<'ast>),
+    AppEvalFn(Object<'ast>, Context<'ast>),
     If(
         &'ast typed::Expr<'ast>,
         &'ast typed::Expr<'ast>,
@@ -142,6 +145,7 @@ enum Frame<'ast> {
         values: HashMap<&'ast str, Object<'ast>>,
         scope: Scope<'ast>,
     },
+    Handler(Rc<Handler<'ast>>),
 }
 
 pub struct Eval<'ast> {
@@ -240,7 +244,7 @@ impl<'ast> Eval<'ast> {
                 scope,
             ),
             ExprKind::App { lhs, rhs } => {
-                self.frames.push(Frame::AppRhs(rhs, scope.clone()));
+                self.frames.push(Frame::App(rhs, scope.clone()));
                 Control::Eval(lhs, scope)
             }
             ExprKind::IfExpr {
@@ -272,12 +276,13 @@ impl<'ast> Eval<'ast> {
                 Object::Struct(_, fields) => Control::Return(fields[name].clone()),
                 _ => unreachable!(),
             },
-            Frame::AppRhs(rhs, scope) => {
-                self.frames.push(Frame::App(value, scope.context.clone()));
+            Frame::App(rhs, scope) => {
+                self.frames
+                    .push(Frame::AppEvalArgs(value, scope.context.clone()));
                 Control::Eval(rhs, scope)
             }
-            Frame::App(f, context) => self.apply(f, value, context),
-            Frame::Arg(arg, context) => self.apply(value, arg, context),
+            Frame::AppEvalArgs(f, context) => self.apply(f, value, context),
+            Frame::AppEvalFn(arg, context) => self.apply(value, arg, context),
             Frame::If(then_expr, else_expr, scope) => match value {
                 Object::Bool(true) => Control::Eval(then_expr, scope),
                 Object::Bool(false) => Control::Eval(else_expr, scope),
@@ -292,10 +297,16 @@ impl<'ast> Eval<'ast> {
                 let scope = match stmt {
                     typed::Stmt::Bind(bind) => scope.insert(bind.ident.name, value),
                     typed::Stmt::Handle(handle) => {
-                        let handler = Handler {
+                        let handler = Rc::new(Handler {
+                            kind: handle.kind,
                             value,
                             context: scope.context.clone(),
-                        };
+                        });
+
+                        if handler.kind == EffectKind::Ctl {
+                            self.frames.push(Frame::Handler(handler.clone()));
+                        }
+
                         scope.handle(handle.ident.name, handler)
                     }
                 };
@@ -320,7 +331,24 @@ impl<'ast> Eval<'ast> {
                 values.insert(field, value);
                 self.fields(name, rest, values, scope)
             }
+            Frame::Handler(_) => Control::Return(value),
         }
+    }
+
+    fn capture(&mut self, handler: &Rc<Handler<'ast>>) -> Object<'ast> {
+        let mut frames = Vec::new();
+
+        while let Some(frame) = self.frames.pop() {
+            let found = matches!(&frame, Frame::Handler(h) if Rc::ptr_eq(h, handler));
+            frames.push(frame);
+
+            if found {
+                break;
+            }
+        }
+
+        frames.reverse();
+        Object::Continuation(frames.into())
     }
 
     fn seq(
@@ -428,6 +456,10 @@ impl<'ast> Eval<'ast> {
                     self.perform(name, args, context)
                 }
             }
+            Object::Continuation(frames) => {
+                self.frames.extend(frames.iter().cloned());
+                Control::Return(arg)
+            }
             _ => unreachable!(),
         }
     }
@@ -443,8 +475,15 @@ impl<'ast> Eval<'ast> {
             .unwrap_or_else(|| panic!("unhandled effect ~{name}"))
             .clone();
 
+        if handler.kind == EffectKind::Ctl {
+            let k = self.capture(&handler);
+            self.frames
+                .push(Frame::AppEvalFn(k, handler.context.clone()));
+        }
+
         for arg in args.into_iter().rev() {
-            self.frames.push(Frame::Arg(arg, handler.context.clone()));
+            self.frames
+                .push(Frame::AppEvalFn(arg, handler.context.clone()));
         }
 
         Control::Return(handler.value.clone())
@@ -465,7 +504,9 @@ impl<'ast> Eval<'ast> {
             Object::List(objects) => {
                 Value::List(Rc::new(objects.iter().map(|o| self.value(o)).collect()))
             }
-            Object::Lambda { .. } | Object::Effect { .. } => Value::Lambda,
+            Object::Lambda { .. } | Object::Effect { .. } | Object::Continuation(_) => {
+                Value::Lambda
+            }
             Object::Unit => Value::Unit,
             Object::NativeFn(native_fn) => Value::NativeFn(native_fn.clone()),
         }

@@ -2,7 +2,7 @@ use crate::ast::untyped::{
     Assign, BinaryOp, Bind, EffectDef, Expr, Handle, Ident, List, Num, Param, Program, Stmt, Str,
     UnaryOp,
 };
-use crate::ast::{typed, untyped};
+use crate::ast::{EffectKind, typed, untyped};
 use crate::span::Span;
 use bumpalo::Bump;
 use bumpalo::collections::Vec as BumpVec;
@@ -338,6 +338,7 @@ impl<'ast> TypeChecker<'ast> {
             checker.level += 1;
             let ty = checker.lower_type(&ty, &mut Vec::new());
             checker.level -= 1;
+
             let scheme = checker.generalize(ty);
             checker.scope.extend(bump.alloc_str(&name), scheme);
         }
@@ -485,6 +486,7 @@ impl<'ast> TypeChecker<'ast> {
     fn generalize(&mut self, ty: TypeId) -> Scheme<'ast> {
         let mut vars = Vec::new();
         self.types.free_vars(ty, self.level, &mut vars);
+
         Scheme {
             vars: self.bump.alloc_slice_copy(&vars),
             ty,
@@ -517,6 +519,7 @@ impl<'ast> TypeChecker<'ast> {
 
     fn effect_signature(&mut self, effect: &EffectDef, rigid: bool) -> (Vec<TypeId>, TypeId) {
         let mut vars = Vec::new();
+
         let params = effect
             .params
             .iter()
@@ -543,16 +546,27 @@ impl<'ast> TypeChecker<'ast> {
         })
     }
 
-    fn visit_handle(&mut self, handle: &'ast Handle<'ast>) -> Result<typed::Handle<'ast>, Error> {
+    fn visit_handle(
+        &mut self,
+        handle: &'ast Handle<'ast>,
+        answer: TypeId,
+    ) -> Result<typed::Handle<'ast>, Error> {
         let effect = self.effect(&handle.ident)?;
+
         self.visit_expr(handle.expr)?;
         let expr = self.alloc_expr();
 
-        let (params, ret) = self.effect_signature(effect, true);
+        let (mut params, mut ret) = self.effect_signature(effect, true);
+        if effect.kind == EffectKind::Ctl {
+            params.push(self.types.intern(TypeKind::Lambda(ret, answer)));
+            ret = answer;
+        }
+
         let ty = self.lambda_type(&params, ret);
         self.unify(expr.ty, ty, handle.span)?;
 
         Ok(typed::Handle {
+            kind: effect.kind,
             ident: typed::Ident {
                 name: handle.ident.name,
                 span: handle.ident.span,
@@ -633,6 +647,7 @@ impl<'ast> TypeChecker<'ast> {
     fn visit_fn_sig(&mut self, f: &'ast untyped::FnDef<'ast>) -> Result<FnSig, Error> {
         let mut vars = Vec::new();
         let mut params = Vec::with_capacity(f.params.len());
+
         for p in f.params.iter() {
             let constraint = p.constraint.as_ref().unwrap();
             self.check_type(constraint, p.span)?;
@@ -1055,6 +1070,7 @@ impl<'ast> TypeChecker<'ast> {
         stmts: &'ast [Stmt<'ast>],
         expr: &'ast Expr<'ast>,
     ) -> Result<(), Error> {
+        let answer = self.new_var();
         let ty_stmts = self.scope(|this| {
             let mut ty_stmts = BumpVec::with_capacity_in(stmts.len(), this.bump);
             for stmt in stmts {
@@ -1067,7 +1083,7 @@ impl<'ast> TypeChecker<'ast> {
                         this.visit_assign(assign)?;
                         typed::Stmt::Bind(this.last_binding.take().unwrap())
                     }
-                    Stmt::Handle(handle) => typed::Stmt::Handle(this.visit_handle(handle)?),
+                    Stmt::Handle(handle) => typed::Stmt::Handle(this.visit_handle(handle, answer)?),
                 };
 
                 ty_stmts.push(ty_stmt);
@@ -1078,6 +1094,7 @@ impl<'ast> TypeChecker<'ast> {
         })?;
 
         let ty_expr = self.alloc_expr();
+        self.unify(ty_expr.ty, answer, expr.span())?;
 
         self.set_expr(
             typed::ExprKind::Seq {

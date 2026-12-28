@@ -1,3 +1,4 @@
+use crate::ast::EffectKind;
 use crate::span::Span;
 use crate::types::{TypeId, Types};
 
@@ -111,6 +112,7 @@ pub struct Expr<'ast> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Handle<'ast> {
+    pub kind: EffectKind,
     pub ident: Ident<'ast>,
     pub expr: &'ast Expr<'ast>,
     pub span: Span,

@@ -1,3 +1,4 @@
+use crate::ast::EffectKind;
 use crate::span::Span;
 use crate::{lexer::TokenKind, types::Type};
 use bumpalo::collections::Vec;
@@ -94,6 +95,7 @@ pub struct FnDef<'ast> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectDef<'ast> {
+    pub kind: EffectKind,
     pub name: Ident<'ast>,
     pub params: Vec<'ast, Param<'ast>>,
     pub ret: Type,
