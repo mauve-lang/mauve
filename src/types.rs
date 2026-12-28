@@ -262,6 +262,12 @@ struct Scheme<'ast> {
     ty: TypeId,
 }
 
+struct FnSig {
+    params: Vec<TypeId>,
+    ret: TypeId,
+    ty: TypeId,
+}
+
 impl Scheme<'_> {
     fn mono(ty: TypeId) -> Self {
         Self { vars: &[], ty }
@@ -558,21 +564,35 @@ impl<'ast> TypeChecker<'ast> {
     }
 
     pub fn visit_program(&mut self, program: &'ast Program<'ast>) -> Result<(), Error> {
-        let mut structs = BumpVec::with_capacity_in(program.structs.len(), self.bump);
-        for s in program.structs.iter() {
+        self.visit_struct_defs(&program.structs)?;
+        self.visit_effect_defs(&program.effects)?;
+        let sigs = self.visit_fn_sigs(&program.fns)?;
+        self.visit_fn_bodies(&program.fns, sigs)?;
+
+        self.visit_expr(program.expr)
+    }
+
+    fn visit_struct_defs(&mut self, defs: &'ast [untyped::StructDef<'ast>]) -> Result<(), Error> {
+        let mut structs = BumpVec::with_capacity_in(defs.len(), self.bump);
+
+        for s in defs {
             self.visit_struct_def(s)?;
             structs.push(self.struct_defs[s.name.name]);
         }
+
         self.structs = structs.into_bump_slice();
 
-        for s in program.structs.iter() {
+        for s in defs {
             for field in s.fields.iter() {
                 self.check_type(&field.ty, field.span)?;
             }
         }
 
-        // effect signatures
-        for e in program.effects.iter() {
+        Ok(())
+    }
+
+    fn visit_effect_defs(&mut self, defs: &'ast [EffectDef<'ast>]) -> Result<(), Error> {
+        for e in defs {
             if self.effects.insert(e.name.name, e).is_some() {
                 return Err(Error::DuplicateDef {
                     name: e.name.name.to_string(),
@@ -581,18 +601,20 @@ impl<'ast> TypeChecker<'ast> {
             }
 
             for p in e.params.iter() {
-                let constraint = p.constraint.as_ref().unwrap();
-                self.check_type(constraint, p.span)?;
+                self.check_type(p.constraint.as_ref().unwrap(), p.span)?;
             }
 
             self.check_type(&e.ret, e.name.span)?;
         }
 
-        let mut fn_ty_sigs = Vec::with_capacity(program.fns.len());
-        let mut seen = HashSet::new();
+        Ok(())
+    }
 
-        // fn signatures
-        for f in program.fns.iter() {
+    fn visit_fn_sigs(&mut self, defs: &'ast [untyped::FnDef<'ast>]) -> Result<Vec<FnSig>, Error> {
+        let mut seen = HashSet::new();
+        let mut sigs = Vec::with_capacity(defs.len());
+
+        for f in defs {
             if !seen.insert(f.name.name) {
                 return Err(Error::DuplicateDef {
                     name: f.name.name.to_string(),
@@ -600,70 +622,82 @@ impl<'ast> TypeChecker<'ast> {
                 });
             }
 
-            let mut vars = Vec::new();
-            let mut params: Vec<TypeId> = Vec::with_capacity(f.params.len());
-            for p in f.params.iter() {
-                let constraint = p.constraint.as_ref().unwrap();
-                self.check_type(constraint, p.span)?;
-                params.push(self.lower_type(constraint, &mut vars));
-            }
-
-            self.check_type(&f.ret, f.name.span)?;
-            let ret = self.lower_type(&f.ret, &mut vars);
-
-            let mut ty = ret;
-
-            for &p in params.iter().rev() {
-                ty = self.types.intern(TypeKind::Lambda(p, ty));
-            }
-
-            self.scope.extend(f.name.name, Scheme::mono(ty));
-            fn_ty_sigs.push((params, ret, ty));
+            let sig = self.visit_fn_sig(f)?;
+            self.scope.extend(f.name.name, Scheme::mono(sig.ty));
+            sigs.push(sig);
         }
 
-        // fn bodies
-        let mut fns = BumpVec::with_capacity_in(program.fns.len(), self.bump);
+        Ok(sigs)
+    }
 
-        for (f, (params, ret, sig)) in program.fns.iter().zip(fn_ty_sigs) {
-            let ty_params = self.scope(|this| {
-                let mut ty_params = BumpVec::with_capacity_in(f.params.len(), this.bump);
-                for (p, &ty) in f.params.iter().zip(&params) {
-                    this.scope.extend(p.ident.name, Scheme::mono(ty));
-                    ty_params.push(typed::Param {
-                        ident: typed::Ident {
-                            name: p.ident.name,
-                            span: p.ident.span,
-                            ty,
-                        },
-                        ty,
-                        span: p.span,
-                    });
-                }
-
-                this.visit_expr(f.body)?;
-                Ok(ty_params)
-            })?;
-
-            let body = self.alloc_expr();
-
-            self.unify(body.ty, ret, body.span)?;
-
-            fns.push(typed::FnDef {
-                name: typed::Ident {
-                    name: f.name.name,
-                    span: f.name.span,
-                    ty: sig,
-                },
-                params: ty_params.into_bump_slice(),
-                ret,
-                body,
-                span: f.span,
-            });
+    fn visit_fn_sig(&mut self, f: &'ast untyped::FnDef<'ast>) -> Result<FnSig, Error> {
+        let mut vars = Vec::new();
+        let mut params = Vec::with_capacity(f.params.len());
+        for p in f.params.iter() {
+            let constraint = p.constraint.as_ref().unwrap();
+            self.check_type(constraint, p.span)?;
+            params.push(self.lower_type(constraint, &mut vars));
         }
 
+        self.check_type(&f.ret, f.name.span)?;
+        let ret = self.lower_type(&f.ret, &mut vars);
+        let ty = self.lambda_type(&params, ret);
+
+        Ok(FnSig { params, ret, ty })
+    }
+
+    fn visit_fn_bodies(
+        &mut self,
+        defs: &'ast [untyped::FnDef<'ast>],
+        sigs: Vec<FnSig>,
+    ) -> Result<(), Error> {
+        let mut fns = BumpVec::with_capacity_in(defs.len(), self.bump);
+        for (f, sig) in defs.iter().zip(sigs) {
+            fns.push(self.visit_fn_body(f, sig)?);
+        }
         self.fns = fns.into_bump_slice();
 
-        self.visit_expr(program.expr)
+        Ok(())
+    }
+
+    fn visit_fn_body(
+        &mut self,
+        f: &'ast untyped::FnDef<'ast>,
+        sig: FnSig,
+    ) -> Result<typed::FnDef<'ast>, Error> {
+        let params = self.scope(|this| {
+            let mut params = BumpVec::with_capacity_in(f.params.len(), this.bump);
+            for (p, &ty) in f.params.iter().zip(&sig.params) {
+                this.scope.extend(p.ident.name, Scheme::mono(ty));
+                params.push(typed::Param {
+                    ident: typed::Ident {
+                        name: p.ident.name,
+                        span: p.ident.span,
+                        ty,
+                    },
+                    ty,
+                    span: p.span,
+                });
+            }
+
+            this.visit_expr(f.body)?;
+            Ok(params)
+        })?;
+
+        let body = self.alloc_expr();
+        self.unify(body.ty, sig.ret, body.span)?;
+
+        Ok(typed::FnDef {
+            name: typed::Ident {
+                name: f.name.name,
+                span: f.name.span,
+                ty: sig.ty,
+            },
+            params: params.into_bump_slice(),
+            ret: sig.ret,
+            body,
+            span: f.span,
+        })
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr<'ast>) -> Result<(), Error> {
