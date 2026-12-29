@@ -7,4 +7,3 @@ edition = "2024"
 argh = "0.1.13"
 miette = { version = "7.6.0", features = ["fancy"] }
 mauve = { path = "../" }
-indicatif = "0.18.3"

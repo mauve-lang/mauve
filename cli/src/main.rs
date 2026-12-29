@@ -1,7 +1,6 @@
-use indicatif::{ProgressBar, ProgressStyle};
 use mauve::{Type, Value, target::eval::NativeFn};
 use miette::Result;
-use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
 use argh::FromArgs;
 
@@ -65,14 +64,6 @@ fn main() -> Result<()> {
 }
 
 fn run(source: &str) {
-    let pb = ProgressBar::new_spinner();
-    pb.enable_steady_tick(Duration::from_millis(120));
-    pb.set_style(
-        ProgressStyle::with_template("{spinner:.blue} {msg:.magenta}")
-            .unwrap()
-            .tick_strings(&["⢎ ", "⠎⠁", "⠊⠑", "⠈⠱", " ⡱", "⢀⡰", "⢄⡠", "⢆⡀", ""]),
-    );
-    pb.set_message("Running mauve...");
     let result = mauve::run_with_native_functions(source, builtins());
-    pb.finish_with_message(format!("{result:?}"));
+    println!("{result:?}");
 }
