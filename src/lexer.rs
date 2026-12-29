@@ -57,8 +57,6 @@ pub enum TokenKind {
     If,
     #[token("else")]
     Else,
-    #[token("then")]
-    Then,
     #[token("let")]
     Let,
     #[token("true")]

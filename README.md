@@ -29,7 +29,7 @@ let mk_dep = |name|: Dependency {
 };
 
 (
-  let ~version = |name|: if name == "serde" then "1.0" else "*";
+  let ~version = |name|: if name == "serde": ("1.0") else ("*");
 
   Package {
     name = "mauve",

@@ -184,13 +184,13 @@ fn list_empty() {
 
 #[test]
 fn if_expr() {
-    assert_eval!("if true then 1 else 0", Value::Number(1.0));
+    assert_eval!("if true: (1) else (0)", Value::Number(1.0));
 }
 
 #[test]
 fn if_expr_nested() {
     assert_eval!(
-        "if true then if false then 10 else 2 else 3",
+        "if true: (if false: (10) else (2)) else (3)",
         Value::Number(2.0)
     );
 }

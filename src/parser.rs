@@ -358,17 +358,24 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
     fn if_expr(&mut self) -> Result<&'ast Expr<'ast>, Error> {
         let if_token = self.expect(TokenKind::If)?;
+
         let cond = self.expr()?;
-        self.expect(TokenKind::Then)?;
-        let then_expr = self.expr()?;
-        let else_token = self.expect(TokenKind::Else)?;
-        let else_expr = self.expr()?;
+        self.expect(TokenKind::Colon)?;
+
+        let then_expr = self.group()?;
+        self.expect(TokenKind::Else)?;
+
+        let else_expr = if self.check(&TokenKind::If) {
+            self.if_expr()?
+        } else {
+            self.group()?
+        };
 
         Ok(self.bump.alloc(Expr::IfExpr {
             cond,
             then_expr,
             else_expr,
-            span: if_token.span.to(else_token.span),
+            span: if_token.span.to(else_expr.span()),
         }))
     }
 

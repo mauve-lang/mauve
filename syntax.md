@@ -64,7 +64,7 @@ atom = context_path
      | list
      | struct_expr ;
 
-if_expr = "if" expr "then" expr "else" expr ;
+if_expr = "if" expr ":" group "else" (group | if_expr) ;
 
 lambda_param = ident constraint? ;
 lambda = "|" (lambda_param ("," lambda_param)*)? "|" ":" expr ;
