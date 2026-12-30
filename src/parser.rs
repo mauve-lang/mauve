@@ -419,7 +419,11 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         let start = self.current().span.start;
         let mut stmts = Vec::new_in(self.bump);
 
-        loop {
+        let expr_result = loop {
+            if self.check(&TokenKind::ParenR) || self.check(&TokenKind::Eof) {
+                break &*self.bump.alloc(Expr::Unit(self.token_span()));
+            }
+
             let stmt = if self.check(&TokenKind::Let) && self.check_next(&TokenKind::Tilde) {
                 Stmt::Handle(self.handle()?)
             } else if self.check(&TokenKind::Let) {
@@ -427,14 +431,17 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             } else if self.check(&TokenKind::Ident) && self.check_next(&TokenKind::Assign) {
                 Stmt::Assign(self.assign()?)
             } else {
-                break;
+                let expr = self.expr()?;
+                if !self.check(&TokenKind::Semicolon) {
+                    break expr;
+                }
+
+                Stmt::Expr(expr)
             };
 
             self.expect(TokenKind::Semicolon)?;
             stmts.push(stmt);
-        }
-
-        let expr_result = self.expr()?;
+        };
         let end = expr_result.span().end;
 
         Ok(self.bump.alloc(Expr::Seq {

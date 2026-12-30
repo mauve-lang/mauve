@@ -122,6 +122,7 @@ pub struct Handle<'ast> {
 pub enum Stmt<'ast> {
     Bind(Bind<'ast>),
     Handle(Handle<'ast>),
+    Expr(&'ast Expr<'ast>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

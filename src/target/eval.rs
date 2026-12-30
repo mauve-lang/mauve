@@ -309,6 +309,7 @@ impl<'ast> Eval<'ast> {
 
                         scope.handle(handle.ident.name, handler)
                     }
+                    typed::Stmt::Expr(_) => scope,
                 };
 
                 self.seq(rest, expr, scope)
@@ -364,6 +365,7 @@ impl<'ast> Eval<'ast> {
         let value = match stmt {
             typed::Stmt::Bind(bind) => bind.expr,
             typed::Stmt::Handle(handle) => handle.expr,
+            typed::Stmt::Expr(expr) => expr,
         };
 
         self.frames.push(Frame::Seq {

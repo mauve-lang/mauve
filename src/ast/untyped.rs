@@ -51,6 +51,7 @@ pub enum Stmt<'ast> {
     Bind(Bind<'ast>),
     Assign(Assign<'ast>),
     Handle(Handle<'ast>),
+    Expr(&'ast Expr<'ast>),
 }
 
 impl Stmt<'_> {
@@ -59,6 +60,7 @@ impl Stmt<'_> {
             Stmt::Bind(binding) => binding.span,
             Stmt::Assign(assign) => assign.span,
             Stmt::Handle(handle) => handle.span,
+            Stmt::Expr(expr) => expr.span(),
         }
     }
 }

@@ -1084,6 +1084,10 @@ impl<'ast> TypeChecker<'ast> {
                         typed::Stmt::Bind(this.last_binding.take().unwrap())
                     }
                     Stmt::Handle(handle) => typed::Stmt::Handle(this.visit_handle(handle, answer)?),
+                    Stmt::Expr(expr) => {
+                        this.visit_expr(expr)?;
+                        typed::Stmt::Expr(this.alloc_expr())
+                    }
                 };
 
                 ty_stmts.push(ty_stmt);
