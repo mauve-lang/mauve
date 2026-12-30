@@ -23,7 +23,7 @@ struct_def = "struct" type_ident struct_body ;
 
 fn_param = ident constraint ;
 fn_params = "(" (fn_param ("," fn_param)* ","?)? ")" ;
-fn_def = "fn" ident fn_params ("->" type_expr)? "=" expr ";" ;
+fn_def = "fn" ident fn_params ("->" type_expr)? ":" expr ";" ;
 
 effect_kind = "fn" | "ctl" ;
 effect_def = "effect" effect_kind ident fn_params "->" type_expr ";" ;

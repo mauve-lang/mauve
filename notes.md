@@ -19,7 +19,7 @@ We can take it one step further through algebraic effects.
 
 when you have a function like:
 ```
-fn add(x: Number, y: Number) -> Number = (
+fn add(x: Number, y: Number) -> Number: (
   x + y
 );
 ```
@@ -27,7 +27,7 @@ fn add(x: Number, y: Number) -> Number = (
 This function is deterministic. You know it will return a number every time you call it.
 But lets say we introduce a while loop:
 ```
-fn add(x: Number, y: Number) -> Number = (
+fn add(x: Number, y: Number) -> Number: (
   while true then ();
   x + y
 );
@@ -149,7 +149,7 @@ mod io {
   effect fn write(path: Path, data: String) -> Unit;
 }
 
-fn build(pkg: Package) -> Path with io = ...;
+fn build(pkg: Package) -> Path with io: ...;
 ```
 
 generic structs.

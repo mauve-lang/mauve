@@ -793,7 +793,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             Type::Unit
         };
 
-        self.expect(TokenKind::Assign)?;
+        self.expect(TokenKind::Colon)?;
         let body = self.expr()?;
 
         let end = self.expect(TokenKind::Semicolon)?.span.end;

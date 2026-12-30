@@ -266,7 +266,7 @@ fn assign() {
 fn named_fn_def() {
     assert_eval!(
         "
-            fn add(x: Number, y: Number) -> Number = x + y;
+            fn add(x: Number, y: Number) -> Number: x + y;
             ()
         ",
         Value::Unit
@@ -277,7 +277,7 @@ fn named_fn_def() {
 fn named_fn_eval() {
     assert_eval!(
         "
-            fn add(x: Number, y: Number) -> Number = x + y;
+            fn add(x: Number, y: Number) -> Number: x + y;
             add(1, 2)
         ",
         Value::Number(3.0)
@@ -288,7 +288,7 @@ fn named_fn_eval() {
 fn unit_type_expr() {
     assert_eval!(
         "
-            fn unit(x: ()) -> () = x;
+            fn unit(x: ()) -> (): x;
             unit()
         ",
         Value::Unit
@@ -299,7 +299,7 @@ fn unit_type_expr() {
 fn named_fn_generics() {
     assert_eval!(
         "
-            fn add(x: a, y: a) -> a = x + y;
+            fn add(x: a, y: a) -> a: x + y;
             add(1, 2)
         ",
         Value::Number(3.0)
