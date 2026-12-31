@@ -330,3 +330,16 @@ fn ctl_effect() {
         Value::Number(21.0)
     );
 }
+
+#[test]
+fn comments() {
+    assert_eval!(
+        "
+            // line
+            let x = 3.0;
+            /* block */
+            x
+        ",
+        Value::Number(3.0)
+    );
+}

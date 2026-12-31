@@ -2,6 +2,7 @@
 ident = r/[a-z_][a-zA-Z0-9_]*/ ;
 number = r/[0-9]+(\.[0-9]+)?/ ;
 string = r/"([^"\\]|\\.)*"/ ;
+comment = r/\/\/[^\n]*/ | r/\/\*([^*]|\*+[^*\/])*\*+\// ;
 bool = "true" | "false" ;
 literal = number | string | bool ;
 
