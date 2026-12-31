@@ -64,7 +64,7 @@ pub struct Parser<'src, 'ast> {
     current_token: Token,
     next_token: Token,
     bump: &'ast Bump,
-    type_vars: std::vec::Vec<&'ast str>,
+    type_vars: std::vec::Vec<untyped::TypeVar<'ast>>,
 }
 
 pub struct Defs<'ast> {
@@ -321,12 +321,15 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                 Ok(ty)
             }
             TokenKind::Ident => {
-                let name = self.ident()?.name;
+                let ident = self.ident()?;
 
-                let var = match self.type_vars.iter().position(|&var| var == name) {
+                let var = match self.type_vars.iter().position(|var| var.name == ident.name) {
                     Some(var) => var,
                     None => {
-                        self.type_vars.push(name);
+                        self.type_vars.push(untyped::TypeVar {
+                            name: ident.name,
+                            span: ident.span,
+                        });
                         self.type_vars.len() - 1
                     }
                 };
@@ -767,6 +770,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             name,
             params,
             ret,
+            type_vars: self.bump.alloc_slice_copy(&self.type_vars),
             span: Span::new(start, end),
         })
     }

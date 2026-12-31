@@ -15,6 +15,12 @@ pub struct TypeIdent<'ast> {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeVar<'ast> {
+    pub name: &'ast str,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bind<'ast> {
     pub ident: Ident<'ast>,
@@ -101,6 +107,7 @@ pub struct EffectDef<'ast> {
     pub name: Ident<'ast>,
     pub params: Vec<'ast, Param<'ast>>,
     pub ret: Type,
+    pub type_vars: &'ast [TypeVar<'ast>],
     pub span: Span,
 }
 

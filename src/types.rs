@@ -66,6 +66,13 @@ pub enum Error {
         #[label]
         span: SourceSpan,
     },
+    #[error("Unexpected type: {found} != {name}")]
+    NotGeneric {
+        name: String,
+        found: String,
+        #[label]
+        span: SourceSpan,
+    },
     #[error("Infinite type")]
     InfiniteType {
         #[label]
@@ -99,7 +106,7 @@ pub enum TypeKind<'ast> {
     Var(u32),
     Lambda(TypeId, TypeId),
     List(TypeId),
-    Rigid(u32),
+    Rigid(&'ast str),
     Struct(&'ast str),
     Number,
     String,
@@ -167,9 +174,8 @@ impl<'ast> Types<'ast> {
         self.push(TypeKind::Var(var))
     }
 
-    fn new_rigid(&mut self) -> TypeId {
-        let id = self.kinds.len() as u32;
-        self.push(TypeKind::Rigid(id))
+    fn new_rigid(&mut self, name: &'ast str) -> TypeId {
+        self.push(TypeKind::Rigid(name))
     }
 
     pub fn resolve(&self, mut ty: TypeId) -> TypeId {
@@ -188,7 +194,7 @@ impl<'ast> Types<'ast> {
     pub fn to_type(&self, ty: TypeId) -> Type {
         match self.kind(ty) {
             TypeKind::Var(var) => Type::Var(var),
-            TypeKind::Rigid(id) => Type::Var(id),
+            TypeKind::Rigid(name) => Type::Struct(name.to_string()),
             TypeKind::Lambda(arg, ret) => {
                 Type::Lambda(Box::new(self.to_type(arg)), Box::new(self.to_type(ret)))
             }
@@ -394,6 +400,14 @@ impl<'ast> TypeChecker<'ast> {
         }
     }
 
+    fn not_generic(&self, name: &str, found: TypeId, span: Span) -> Error {
+        Error::NotGeneric {
+            name: name.to_string(),
+            found: self.types.to_type(found).to_string(),
+            span: span.into(),
+        }
+    }
+
     fn check_type(&self, ty: &Type, span: Span) -> Result<(), Error> {
         match ty {
             Type::Struct(name) if !self.struct_defs.contains_key(name.as_str()) => {
@@ -470,6 +484,8 @@ impl<'ast> TypeChecker<'ast> {
                 self.unify(elem1, elem2, span)?;
                 Ok(t1)
             }
+            (_, TypeKind::Rigid(name)) => Err(self.not_generic(name, t1, span)),
+            (TypeKind::Rigid(name), _) => Err(self.not_generic(name, t2, span)),
             _ => Err(self.type_error(t1, t2, span)),
         }
     }
@@ -517,7 +533,7 @@ impl<'ast> TypeChecker<'ast> {
             })
     }
 
-    fn effect_signature(&mut self, effect: &EffectDef, rigid: bool) -> (Vec<TypeId>, TypeId) {
+    fn effect_signature(&mut self, effect: &EffectDef<'ast>, rigid: bool) -> (Vec<TypeId>, TypeId) {
         let mut vars = Vec::new();
 
         let params = effect
@@ -529,9 +545,9 @@ impl<'ast> TypeChecker<'ast> {
         let ret = self.lower_type(&effect.ret, &mut vars);
 
         if rigid {
-            for (_, ty) in vars {
+            for (from, ty) in vars {
                 if let TypeKind::Var(var) = self.types.kind(ty) {
-                    let rigid = self.types.new_rigid();
+                    let rigid = self.types.new_rigid(effect.type_vars[from as usize].name);
                     self.types.vars[var as usize].binding = Some(rigid);
                 }
             }
