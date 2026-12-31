@@ -3,9 +3,9 @@
 name = "mauve"
 version = "0.1.3"
 edition = "2024"
-description = "Lazy purely functional configuration language"
+description = "Experimental programming language"
 license = "MIT"
-repository = "https://github.com/kisu-is/kisu"
+repository = "https://github.com/mauve-lang/mauve"
 
 
 [dependencies]
