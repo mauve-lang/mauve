@@ -2,6 +2,7 @@ use crate::ast::{EffectKind, typed};
 use crate::types::Type;
 use bumpalo::Bump;
 use rpds::HashTrieMap;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -60,6 +61,9 @@ pub enum Object<'ast> {
         args: Vec<Object<'ast>>,
     },
     Continuation(Rc<[Frame<'ast>]>),
+    // TODO: dumpster gc/mark and sweep garbage collection instead of Rc
+    Ref(Rc<RefCell<Object<'ast>>>),
+    Cell(Rc<RefCell<Object<'ast>>>),
 }
 
 #[derive(Debug)]
@@ -127,6 +131,16 @@ pub enum Frame<'ast> {
         &'ast typed::Expr<'ast>,
         Scope<'ast>,
     ),
+    WhileCond {
+        cond: &'ast typed::Expr<'ast>,
+        body: &'ast typed::Expr<'ast>,
+        scope: Scope<'ast>,
+    },
+    WhileBody {
+        cond: &'ast typed::Expr<'ast>,
+        body: &'ast typed::Expr<'ast>,
+        scope: Scope<'ast>,
+    },
     Seq {
         stmt: &'ast typed::Stmt<'ast>,
         rest: &'ast [typed::Stmt<'ast>],
@@ -145,6 +159,10 @@ pub enum Frame<'ast> {
         values: HashMap<&'ast str, Object<'ast>>,
         scope: Scope<'ast>,
     },
+    RefNew,
+    Deref,
+    Store(Object<'ast>),
+    StoreTarget(&'ast typed::Expr<'ast>, Scope<'ast>),
     Handler(Rc<Handler<'ast>>),
 }
 
@@ -206,6 +224,7 @@ impl<'ast> Eval<'ast> {
             }
             ExprKind::Ident(ident) => {
                 let object = match scope.try_get(ident.name) {
+                    Some(Object::Cell(cell)) => cell.borrow().clone(),
                     Some(object) => object.clone(),
                     None => {
                         let f = self.fns[ident.name];
@@ -247,7 +266,7 @@ impl<'ast> Eval<'ast> {
                 self.frames.push(Frame::App(rhs, scope.clone()));
                 Control::Eval(lhs, scope)
             }
-            ExprKind::IfExpr {
+            ExprKind::If {
                 cond,
                 then_expr,
                 else_expr,
@@ -261,7 +280,39 @@ impl<'ast> Eval<'ast> {
                 arity,
                 args: Vec::new(),
             }),
+            ExprKind::While { cond, body } => self.while_cond(cond, body, scope),
+            ExprKind::RefVar(ident) => match scope.get(ident.name) {
+                Object::Cell(cell) => Control::Return(Object::Ref(cell.clone())),
+                _ => unreachable!(),
+            },
+            ExprKind::RefNew(expr) => {
+                self.frames.push(Frame::RefNew);
+                Control::Eval(expr, scope)
+            }
+            ExprKind::Deref(expr) => {
+                self.frames.push(Frame::Deref);
+                Control::Eval(expr, scope)
+            }
+            ExprKind::Store { target, value } => {
+                self.frames.push(Frame::StoreTarget(value, scope.clone()));
+                Control::Eval(target, scope)
+            }
         }
+    }
+
+    fn while_cond(
+        &mut self,
+        cond: &'ast typed::Expr<'ast>,
+        body: &'ast typed::Expr<'ast>,
+        scope: Scope<'ast>,
+    ) -> Control<'ast> {
+        self.frames.push(Frame::WhileCond {
+            cond,
+            body,
+            scope: scope.clone(),
+        });
+
+        Control::Eval(cond, scope)
     }
 
     fn resume(&mut self, frame: Frame<'ast>, value: Object<'ast>) -> Control<'ast> {
@@ -295,6 +346,9 @@ impl<'ast> Eval<'ast> {
                 scope,
             } => {
                 let scope = match stmt {
+                    typed::Stmt::Bind(bind) if bind.mutable => {
+                        scope.insert(bind.ident.name, Object::Cell(Rc::new(RefCell::new(value))))
+                    }
                     typed::Stmt::Bind(bind) => scope.insert(bind.ident.name, value),
                     typed::Stmt::Handle(handle) => {
                         let handler = Rc::new(Handler {
@@ -310,6 +364,14 @@ impl<'ast> Eval<'ast> {
                         scope.handle(handle.ident.name, handler)
                     }
                     typed::Stmt::Expr(_) => scope,
+                    typed::Stmt::Assign(assign) => {
+                        let Object::Cell(cell) = scope.get(assign.ident.name) else {
+                            unreachable!()
+                        };
+
+                        *cell.borrow_mut() = value;
+                        scope
+                    }
                 };
 
                 self.seq(rest, expr, scope)
@@ -333,6 +395,35 @@ impl<'ast> Eval<'ast> {
                 self.fields(name, rest, values, scope)
             }
             Frame::Handler(_) => Control::Return(value),
+            Frame::WhileCond { cond, body, scope } => match value {
+                Object::Bool(true) => {
+                    self.frames.push(Frame::WhileBody {
+                        cond,
+                        body,
+                        scope: scope.clone(),
+                    });
+                    Control::Eval(body, scope)
+                }
+                Object::Bool(false) => Control::Return(Object::Unit),
+                _ => unreachable!(),
+            },
+            Frame::WhileBody { cond, body, scope } => self.while_cond(cond, body, scope),
+            Frame::RefNew => Control::Return(Object::Ref(Rc::new(RefCell::new(value)))),
+            Frame::Deref => match value {
+                Object::Ref(cell) => Control::Return(cell.borrow().clone()),
+                _ => unreachable!(),
+            },
+            Frame::Store(target) => match target {
+                Object::Ref(cell) => {
+                    *cell.borrow_mut() = value;
+                    Control::Return(Object::Unit)
+                }
+                _ => unreachable!(),
+            },
+            Frame::StoreTarget(expr, scope) => {
+                self.frames.push(Frame::Store(value));
+                Control::Eval(expr, scope)
+            }
         }
     }
 
@@ -366,6 +457,7 @@ impl<'ast> Eval<'ast> {
             typed::Stmt::Bind(bind) => bind.expr,
             typed::Stmt::Handle(handle) => handle.expr,
             typed::Stmt::Expr(expr) => expr,
+            typed::Stmt::Assign(assign) => assign.expr,
         };
 
         self.frames.push(Frame::Seq {
@@ -511,6 +603,8 @@ impl<'ast> Eval<'ast> {
             }
             Object::Unit => Value::Unit,
             Object::NativeFn(native_fn) => Value::NativeFn(native_fn.clone()),
+            Object::Cell(_) => unreachable!(),
+            Object::Ref(cell) => self.value(&cell.borrow()),
         }
     }
 

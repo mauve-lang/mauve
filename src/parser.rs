@@ -336,6 +336,10 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
 
                 Ok(Type::Var(var as u32))
             }
+            TokenKind::Amp => {
+                self.advance();
+                Ok(Type::Ref(Box::new(self.type_expr()?)))
+            }
             TokenKind::TypeIdent => self.type_ident(),
             TokenKind::BracketL => self.list_type(),
             TokenKind::Fn => self.lambda_type(),
@@ -374,11 +378,26 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             self.group()?
         };
 
-        Ok(self.bump.alloc(Expr::IfExpr {
+        Ok(self.bump.alloc(Expr::If {
             cond,
             then_expr,
             else_expr,
             span: if_token.span.to(else_expr.span()),
+        }))
+    }
+
+    fn while_expr(&mut self) -> Result<&'ast Expr<'ast>, Error> {
+        let while_token = self.expect(TokenKind::While)?;
+
+        let cond = self.expr()?;
+        self.expect(TokenKind::Colon)?;
+
+        let body = self.group()?;
+
+        Ok(self.bump.alloc(Expr::While {
+            cond,
+            body,
+            span: while_token.span.to(body.span()),
         }))
     }
 
@@ -393,8 +412,10 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
     fn bind(&mut self) -> Result<Bind<'ast>, Error> {
         let start = self.expect(TokenKind::Let)?.span;
 
+        let mutable = self.check_consume(&TokenKind::Mut).is_some();
         let ident = self.ident()?;
         let constraint = self.constraint()?;
+
         self.expect(TokenKind::Assign)?;
         let expr = self.expr()?;
 
@@ -403,6 +424,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             constraint,
             expr,
             span: start.to(expr.span()),
+            mutable,
         })
     }
 
@@ -418,6 +440,36 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         })
     }
 
+    fn stmt(&mut self) -> Result<Option<Stmt<'ast>>, Error> {
+        if self.check(&TokenKind::Let) && self.check_next(&TokenKind::Tilde) {
+            Ok(Some(Stmt::Handle(self.handle()?)))
+        } else if self.check(&TokenKind::Let) {
+            Ok(Some(Stmt::Bind(self.bind()?)))
+        } else if self.check(&TokenKind::Ident) && self.check_next(&TokenKind::Assign) {
+            Ok(Some(Stmt::Assign(self.assign()?)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn store(&mut self, lhs: &'ast Expr<'ast>) -> Result<&'ast Expr<'ast>, Error> {
+        let &Expr::Deref { expr: target, .. } = lhs else {
+            return Ok(lhs);
+        };
+
+        if self.check_consume(&TokenKind::Assign).is_none() {
+            return Ok(lhs);
+        };
+
+        let value = self.expr()?;
+
+        Ok(self.bump.alloc(Expr::Store {
+            target,
+            value,
+            span: lhs.span().to(value.span()),
+        }))
+    }
+
     fn seq(&mut self) -> Result<&'ast Expr<'ast>, Error> {
         let start = self.current().span.start;
         let mut stmts = Vec::new_in(self.bump);
@@ -427,14 +479,11 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                 break &*self.bump.alloc(Expr::Unit(self.token_span()));
             }
 
-            let stmt = if self.check(&TokenKind::Let) && self.check_next(&TokenKind::Tilde) {
-                Stmt::Handle(self.handle()?)
-            } else if self.check(&TokenKind::Let) {
-                Stmt::Bind(self.bind()?)
-            } else if self.check(&TokenKind::Ident) && self.check_next(&TokenKind::Assign) {
-                Stmt::Assign(self.assign()?)
+            let stmt = if let Some(stmt) = self.stmt()? {
+                stmt
             } else {
                 let expr = self.expr()?;
+                let expr = self.store(expr)?;
                 if !self.check(&TokenKind::Semicolon) {
                     break expr;
                 }
@@ -445,6 +494,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
             self.expect(TokenKind::Semicolon)?;
             stmts.push(stmt);
         };
+
         let end = expr_result.span().end;
 
         Ok(self.bump.alloc(Expr::Seq {
@@ -488,6 +538,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                 constraint,
                 ident,
                 expr,
+                mutable: false,
             });
 
             if self.check_consume(&TokenKind::Comma).is_none() && !self.check(&TokenKind::BraceR) {
@@ -667,6 +718,11 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
                     expr,
                     ident,
                 });
+            } else if let Some(caret) = self.check_consume(&TokenKind::Caret) {
+                expr = self.bump.alloc(Expr::Deref {
+                    expr,
+                    span: expr.span().to(caret.span),
+                });
             } else {
                 break;
             }
@@ -703,12 +759,28 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         if self.check(&TokenKind::If) {
             return self.if_expr();
         }
+
+        if self.check(&TokenKind::While) {
+            return self.while_expr();
+        }
+
+        if let Some(amp) = self.check_consume(&TokenKind::Amp) {
+            let expr = self.unary_expr()?;
+
+            return Ok(self.bump.alloc(Expr::Ref {
+                expr,
+                span: amp.span.to(expr.span()),
+            }));
+        }
+
         if let Some(op) = self.unary_op() {
             let op_token = self.consume();
             let expr = self.unary_expr()?;
             let span = op_token.span.to(expr.span());
+
             return Ok(self.bump.alloc(Expr::Unary { op, expr, span }));
         }
+
         self.postfix_expr()
     }
 

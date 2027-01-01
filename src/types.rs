@@ -15,6 +15,7 @@ pub enum Type {
     Lambda(Box<Type>, Box<Type>),
     List(Box<Type>),
     Struct(String),
+    Ref(Box<Type>),
     Number,
     String,
     Bool,
@@ -50,6 +51,7 @@ impl fmt::Display for Type {
             Type::String => write!(f, "String"),
             Type::Bool => write!(f, "Bool"),
             Type::Unit => write!(f, "()"),
+            Type::Ref(t) => write!(f, "&{}", t),
         }
     }
 }
@@ -96,6 +98,18 @@ pub enum Error {
         #[label]
         span: SourceSpan,
     },
+    #[error("closures can't capture mutable {name}")]
+    CapturedMut {
+        name: String,
+        #[label]
+        span: SourceSpan,
+    },
+    #[error("{name} is not mutable")]
+    NotMutable {
+        name: String,
+        #[label]
+        span: SourceSpan,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,6 +122,7 @@ pub enum TypeKind<'ast> {
     List(TypeId),
     Rigid(&'ast str),
     Struct(&'ast str),
+    Ref(TypeId),
     Number,
     String,
     Bool,
@@ -204,6 +219,7 @@ impl<'ast> Types<'ast> {
             TypeKind::String => Type::String,
             TypeKind::Bool => Type::Bool,
             TypeKind::Unit => Type::Unit,
+            TypeKind::Ref(ty) => Type::Ref(Box::new(self.to_type(ty))),
         }
     }
 
@@ -221,6 +237,7 @@ impl<'ast> Types<'ast> {
                 self.occurs(var, level, arg) || self.occurs(var, level, ret)
             }
             TypeKind::List(ty) => self.occurs(var, level, ty),
+            TypeKind::Ref(ty) => self.occurs(var, level, ty),
             _ => false,
         }
     }
@@ -237,6 +254,7 @@ impl<'ast> Types<'ast> {
                 self.free_vars(ret, level, vars);
             }
             TypeKind::List(ty) => self.free_vars(ty, level, vars),
+            TypeKind::Ref(ty) => self.free_vars(ty, level, vars),
             _ => (),
         }
     }
@@ -256,6 +274,10 @@ impl<'ast> Types<'ast> {
             TypeKind::List(ty) => {
                 let ty = self.substitute(ty, subst);
                 self.intern(TypeKind::List(ty))
+            }
+            TypeKind::Ref(ty) => {
+                let ty = self.substitute(ty, subst);
+                self.intern(TypeKind::Ref(ty))
             }
             _ => ty,
         }
@@ -280,20 +302,46 @@ impl Scheme<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Binding<'ast> {
+    scheme: Scheme<'ast>,
+    mutable: Option<u32>,
+}
+
 #[derive(Default)]
 struct Scope<'ast> {
-    schemes: HashMap<&'ast str, Vec<Scheme<'ast>>>,
+    bindings: HashMap<&'ast str, Vec<Binding<'ast>>>,
     history: Vec<&'ast str>,
 }
 
 impl<'ast> Scope<'ast> {
-    fn extend(&mut self, name: &'ast str, scheme: Scheme<'ast>) {
-        self.schemes.entry(name).or_default().push(scheme);
+    fn push(&mut self, name: &'ast str, binding: Binding<'ast>) {
+        self.bindings.entry(name).or_default().push(binding);
         self.history.push(name);
     }
 
-    fn get(&self, name: &str) -> Option<Scheme<'ast>> {
-        self.schemes.get(name).and_then(|s| s.last()).copied()
+    fn extend(&mut self, name: &'ast str, scheme: Scheme<'ast>) {
+        self.push(
+            name,
+            Binding {
+                scheme,
+                mutable: None,
+            },
+        );
+    }
+
+    fn extend_mut(&mut self, name: &'ast str, ty: TypeId, depth: u32) {
+        self.push(
+            name,
+            Binding {
+                scheme: Scheme::mono(ty),
+                mutable: Some(depth),
+            },
+        );
+    }
+
+    fn get(&self, name: &str) -> Option<Binding<'ast>> {
+        self.bindings.get(name).and_then(|s| s.last()).copied()
     }
 
     fn mark(&self) -> usize {
@@ -302,8 +350,8 @@ impl<'ast> Scope<'ast> {
 
     fn restore(&mut self, mark: usize) {
         for name in self.history.drain(mark..) {
-            if let Some(schemes) = self.schemes.get_mut(name) {
-                schemes.pop();
+            if let Some(bindings) = self.bindings.get_mut(name) {
+                bindings.pop();
             }
         }
     }
@@ -320,6 +368,7 @@ pub struct TypeChecker<'ast> {
     level: u32,
     last_expr: Option<typed::Expr<'ast>>,
     last_binding: Option<typed::Bind<'ast>>,
+    lambda_depth: u32,
 }
 
 impl<'ast> TypeChecker<'ast> {
@@ -335,6 +384,7 @@ impl<'ast> TypeChecker<'ast> {
             level: 0,
             last_expr: None,
             last_binding: None,
+            lambda_depth: 0,
         }
     }
 
@@ -379,6 +429,23 @@ impl<'ast> TypeChecker<'ast> {
         result
     }
 
+    fn closure<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        self.lambda_depth += 1;
+        let result = f(self);
+        self.lambda_depth -= 1;
+        result
+    }
+
+    fn check_capture(&self, ident: &Ident<'ast>, binding: Binding<'ast>) -> Result<(), Error> {
+        match binding.mutable {
+            Some(depth) if depth != self.lambda_depth => Err(Error::CapturedMut {
+                name: ident.name.to_string(),
+                span: ident.span.into(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
     fn take_expr(&mut self) -> typed::Expr<'ast> {
         self.last_expr.take().unwrap()
     }
@@ -421,6 +488,7 @@ impl<'ast> TypeChecker<'ast> {
                 self.check_type(ret, span)
             }
             Type::List(ty) => self.check_type(ty, span),
+            Type::Ref(ty) => self.check_type(ty, span),
             _ => Ok(()),
         }
     }
@@ -450,6 +518,10 @@ impl<'ast> TypeChecker<'ast> {
                     None => self.bump.alloc_str(name),
                 };
                 self.types.intern(TypeKind::Struct(name))
+            }
+            Type::Ref(ty) => {
+                let ty = self.lower_type(ty, vars);
+                self.types.intern(TypeKind::Ref(ty))
             }
             Type::Number => Types::NUMBER,
             Type::String => Types::STRING,
@@ -486,6 +558,10 @@ impl<'ast> TypeChecker<'ast> {
             }
             (_, TypeKind::Rigid(name)) => Err(self.not_generic(name, t1, span)),
             (TypeKind::Rigid(name), _) => Err(self.not_generic(name, t2, span)),
+            (TypeKind::Ref(a), TypeKind::Ref(b)) => {
+                self.unify(a, b, span)?;
+                Ok(t1)
+            }
             _ => Err(self.type_error(t1, t2, span)),
         }
     }
@@ -696,23 +772,25 @@ impl<'ast> TypeChecker<'ast> {
         f: &'ast untyped::FnDef<'ast>,
         sig: FnSig,
     ) -> Result<typed::FnDef<'ast>, Error> {
-        let params = self.scope(|this| {
-            let mut params = BumpVec::with_capacity_in(f.params.len(), this.bump);
-            for (p, &ty) in f.params.iter().zip(&sig.params) {
-                this.scope.extend(p.ident.name, Scheme::mono(ty));
-                params.push(typed::Param {
-                    ident: typed::Ident {
-                        name: p.ident.name,
-                        span: p.ident.span,
+        let params = self.closure(|this| {
+            this.scope(|this| {
+                let mut params = BumpVec::with_capacity_in(f.params.len(), this.bump);
+                for (p, &ty) in f.params.iter().zip(&sig.params) {
+                    this.scope.extend(p.ident.name, Scheme::mono(ty));
+                    params.push(typed::Param {
+                        ident: typed::Ident {
+                            name: p.ident.name,
+                            span: p.ident.span,
+                            ty,
+                        },
                         ty,
-                    },
-                    ty,
-                    span: p.span,
-                });
-            }
+                        span: p.span,
+                    });
+                }
 
-            this.visit_expr(f.body)?;
-            Ok(params)
+                this.visit_expr(f.body)?;
+                Ok(params)
+            })
         })?;
 
         let body = self.alloc_expr();
@@ -766,7 +844,7 @@ impl<'ast> TypeChecker<'ast> {
                 ident,
                 span: _,
             } => self.visit_struct_access(expr, ident),
-            Expr::IfExpr {
+            Expr::If {
                 cond,
                 then_expr,
                 else_expr,
@@ -774,19 +852,33 @@ impl<'ast> TypeChecker<'ast> {
             } => self.visit_if_expr(cond, then_expr, else_expr),
             Expr::Unit(span) => self.visit_unit(*span),
             Expr::TypeIdent(_) => todo!(),
+            Expr::While {
+                cond,
+                body,
+                span: _,
+            } => self.visit_while(cond, body),
             Expr::Effect(ident) => self.visit_effect(ident),
+            Expr::Ref { expr, span } => self.visit_ref(expr, *span),
+            Expr::Deref { expr, span } => self.visit_deref(expr, *span),
+            Expr::Store {
+                target,
+                value,
+                span,
+            } => self.visit_store(target, value, *span),
         }
     }
 
     fn visit_ident(&mut self, ident: &'ast Ident<'ast>) -> Result<(), Error> {
-        let Some(scheme) = self.scope.get(ident.name) else {
+        let Some(binding) = self.scope.get(ident.name) else {
             return Err(Error::UndefinedIdent {
                 name: ident.name.to_string(),
                 span: ident.span.into(),
             });
         };
 
-        let ty = self.instantiate(scheme);
+        self.check_capture(ident, binding)?;
+        let ty = self.instantiate(binding.scheme);
+
         self.set_expr(
             typed::ExprKind::Ident(typed::Ident {
                 name: ident.name,
@@ -799,23 +891,57 @@ impl<'ast> TypeChecker<'ast> {
         Ok(())
     }
 
+    fn bind_expr(
+        &mut self,
+        bind: &'ast untyped::Bind<'ast>,
+    ) -> Result<(typed::Expr<'ast>, TypeId), Error> {
+        self.visit_expr(bind.expr)?;
+        let expr = self.take_expr();
+
+        let ty = if let Some(constraint) = &bind.constraint {
+            self.check_type(constraint, bind.ident.span)?;
+            let constraint = self.lower_type(constraint, &mut Vec::new());
+            self.unify(expr.ty, constraint, bind.ident.span)?
+        } else {
+            expr.ty
+        };
+
+        Ok((expr, ty))
+    }
+
+    fn is_value(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_)
+            | Expr::String(_)
+            | Expr::Bool(_)
+            | Expr::Unit(_)
+            | Expr::Ident(_)
+            | Expr::Lambda { .. }
+            | Expr::Effect(_) => true,
+            Expr::List(list) => list.exprs.iter().all(|e| Self::is_value(e)),
+            Expr::Struct { fields, .. } => fields.iter().all(|f| Self::is_value(f.expr)),
+            _ => false,
+        }
+    }
+
     fn visit_bind(&mut self, bind: &'ast untyped::Bind<'ast>) -> Result<(), Error> {
-        let (expr, ty) = self.level(|this| {
-            this.visit_expr(bind.expr)?;
-            let expr = this.take_expr();
+        let generalize = !bind.mutable && Self::is_value(bind.expr);
 
-            let ty = if let Some(constraint) = &bind.constraint {
-                this.check_type(constraint, bind.ident.span)?;
-                let constraint = this.lower_type(constraint, &mut Vec::new());
-                this.unify(expr.ty, constraint, bind.ident.span)?
-            } else {
-                expr.ty
-            };
-            Ok((expr, ty))
-        })?;
+        let (expr, ty) = if generalize {
+            self.level(|this| this.bind_expr(bind))?
+        } else {
+            self.bind_expr(bind)?
+        };
 
-        let scheme = self.generalize(ty);
-        self.scope.extend(bind.ident.name, scheme);
+        if bind.mutable {
+            self.scope
+                .extend_mut(bind.ident.name, ty, self.lambda_depth);
+        } else if generalize {
+            let scheme = self.generalize(ty);
+            self.scope.extend(bind.ident.name, scheme);
+        } else {
+            self.scope.extend(bind.ident.name, Scheme::mono(ty));
+        }
 
         self.last_binding = Some(typed::Bind {
             ident: typed::Ident {
@@ -823,6 +949,7 @@ impl<'ast> TypeChecker<'ast> {
                 span: bind.ident.span,
                 ty,
             },
+            mutable: bind.mutable,
             expr: self.bump.alloc(expr),
             span: bind.span,
             ty,
@@ -831,37 +958,38 @@ impl<'ast> TypeChecker<'ast> {
         Ok(())
     }
 
-    fn visit_assign(&mut self, assign: &'ast Assign<'ast>) -> Result<(), Error> {
-        let Some(scheme) = self.scope.get(assign.ident.name) else {
+    fn visit_assign(&mut self, assign: &'ast Assign<'ast>) -> Result<typed::Assign<'ast>, Error> {
+        let Some(binding) = self.scope.get(assign.ident.name) else {
             return Err(Error::UndefinedIdent {
                 name: assign.ident.name.to_string(),
                 span: assign.ident.span.into(),
             });
         };
 
-        let expr = self.level(|this| {
-            this.visit_expr(assign.expr)?;
-            Ok(this.take_expr())
-        })?;
+        if binding.mutable.is_none() {
+            return Err(Error::NotMutable {
+                name: assign.ident.name.to_string(),
+                span: assign.ident.span.into(),
+            });
+        }
 
-        let declared = self.instantiate(scheme);
-        let ty = self.unify(expr.ty, declared, assign.ident.span)?;
+        self.check_capture(&assign.ident, binding)?;
 
-        let scheme = self.generalize(ty);
-        self.scope.extend(assign.ident.name, scheme);
+        self.visit_expr(assign.expr)?;
+        let expr = self.alloc_expr();
+        let ty = binding.scheme.ty;
 
-        self.last_binding = Some(typed::Bind {
+        self.unify(expr.ty, ty, assign.ident.span)?;
+
+        Ok(typed::Assign {
             ident: typed::Ident {
                 name: assign.ident.name,
                 span: assign.ident.span,
                 ty,
             },
-            expr: self.bump.alloc(expr),
+            expr,
             span: assign.span,
-            ty,
-        });
-
-        Ok(())
+        })
     }
 
     fn visit_num(&mut self, num: &'ast Num) -> Result<(), Error> {
@@ -1095,10 +1223,7 @@ impl<'ast> TypeChecker<'ast> {
                         this.visit_bind(bind)?;
                         typed::Stmt::Bind(this.last_binding.take().unwrap())
                     }
-                    Stmt::Assign(assign) => {
-                        this.visit_assign(assign)?;
-                        typed::Stmt::Bind(this.last_binding.take().unwrap())
-                    }
+                    Stmt::Assign(assign) => typed::Stmt::Assign(this.visit_assign(assign)?),
                     Stmt::Handle(handle) => typed::Stmt::Handle(this.visit_handle(handle, answer)?),
                     Stmt::Expr(expr) => {
                         this.visit_expr(expr)?;
@@ -1156,31 +1281,33 @@ impl<'ast> TypeChecker<'ast> {
         params: &'ast [Param<'ast>],
         body: &'ast Expr<'ast>,
     ) -> Result<(), Error> {
-        let ty_params = self.scope(|this| {
-            let mut ty_params = BumpVec::with_capacity_in(params.len(), this.bump);
-            let mut vars = Vec::new();
-            for param in params {
-                let tv = this.new_var();
-                if let Some(constraint) = &param.constraint {
-                    this.check_type(constraint, param.ident.span)?;
-                    let constraint = this.lower_type(constraint, &mut vars);
-                    this.unify(tv, constraint, param.ident.span)?;
+        let ty_params = self.closure(|this| {
+            this.scope(|this| {
+                let mut ty_params = BumpVec::with_capacity_in(params.len(), this.bump);
+                let mut vars = Vec::new();
+                for param in params {
+                    let tv = this.new_var();
+                    if let Some(constraint) = &param.constraint {
+                        this.check_type(constraint, param.ident.span)?;
+                        let constraint = this.lower_type(constraint, &mut vars);
+                        this.unify(tv, constraint, param.ident.span)?;
+                    }
+
+                    this.scope.extend(param.ident.name, Scheme::mono(tv));
+                    ty_params.push(typed::Param {
+                        ident: typed::Ident {
+                            name: param.ident.name,
+                            span: param.ident.span,
+                            ty: tv,
+                        },
+                        ty: tv,
+                        span: param.span,
+                    });
                 }
 
-                this.scope.extend(param.ident.name, Scheme::mono(tv));
-                ty_params.push(typed::Param {
-                    ident: typed::Ident {
-                        name: param.ident.name,
-                        span: param.ident.span,
-                        ty: tv,
-                    },
-                    ty: tv,
-                    span: param.span,
-                });
-            }
-
-            this.visit_expr(body)?;
-            Ok(ty_params)
+                this.visit_expr(body)?;
+                Ok(ty_params)
+            })
         })?;
         let ty_body = self.alloc_expr();
 
@@ -1296,7 +1423,7 @@ impl<'ast> TypeChecker<'ast> {
         self.unify(ty_then.ty, ty_else.ty, then_expr.span())?;
 
         self.set_expr(
-            typed::ExprKind::IfExpr {
+            typed::ExprKind::If {
                 cond: ty_cond,
                 then_expr: ty_then,
                 else_expr: ty_else,
@@ -1304,6 +1431,27 @@ impl<'ast> TypeChecker<'ast> {
             cond.span().to(else_expr.span()),
             ty_then.ty,
         );
+        Ok(())
+    }
+
+    fn visit_while(&mut self, cond: &'ast Expr<'ast>, body: &'ast Expr<'ast>) -> Result<(), Error> {
+        self.visit_expr(cond)?;
+        let ty_cond = self.alloc_expr();
+        self.unify(ty_cond.ty, Types::BOOL, cond.span())?;
+
+        self.visit_expr(body)?;
+        let ty_body = self.alloc_expr();
+        self.unify(ty_body.ty, Types::UNIT, body.span())?;
+
+        self.set_expr(
+            typed::ExprKind::While {
+                cond: ty_cond,
+                body: ty_body,
+            },
+            cond.span().to(body.span()),
+            Types::UNIT,
+        );
+
         Ok(())
     }
 
@@ -1323,6 +1471,90 @@ impl<'ast> TypeChecker<'ast> {
             },
             ident.span,
             ty,
+        );
+
+        Ok(())
+    }
+
+    fn visit_ref(&mut self, expr: &'ast Expr<'ast>, span: Span) -> Result<(), Error> {
+        if let Expr::Ident(ident) = expr {
+            let Some(binding) = self.scope.get(ident.name) else {
+                return Err(Error::UndefinedIdent {
+                    name: ident.name.to_string(),
+                    span: ident.span.into(),
+                });
+            };
+
+            if binding.mutable.is_none() {
+                return Err(Error::NotMutable {
+                    name: ident.name.to_string(),
+                    span: ident.span.into(),
+                });
+            }
+
+            self.check_capture(ident, binding)?;
+
+            let inner = binding.scheme.ty;
+            let ty = self.types.intern(TypeKind::Ref(inner));
+
+            self.set_expr(
+                typed::ExprKind::RefVar(typed::Ident {
+                    name: ident.name,
+                    span: ident.span,
+                    ty,
+                }),
+                span,
+                ty,
+            );
+
+            return Ok(());
+        };
+
+        self.visit_expr(expr)?;
+        let inner = self.alloc_expr();
+
+        let ty = self.types.intern(TypeKind::Ref(inner.ty));
+        self.set_expr(typed::ExprKind::RefNew(inner), span, ty);
+        Ok(())
+    }
+
+    fn visit_deref(&mut self, expr: &'ast Expr<'ast>, span: Span) -> Result<(), Error> {
+        self.visit_expr(expr)?;
+        let inner = self.alloc_expr();
+
+        let ty = self.new_var();
+        let ref_ty = self.types.intern(TypeKind::Ref(ty));
+
+        self.unify(inner.ty, ref_ty, span)?;
+
+        self.set_expr(typed::ExprKind::Deref(inner), span, ty);
+
+        Ok(())
+    }
+
+    fn visit_store(
+        &mut self,
+        target: &'ast Expr<'ast>,
+        value: &'ast Expr<'ast>,
+        span: Span,
+    ) -> Result<(), Error> {
+        self.visit_expr(target)?;
+        let target = self.alloc_expr();
+
+        self.visit_expr(value)?;
+        let value = self.alloc_expr();
+
+        let ref_ty = self.types.intern(TypeKind::Ref(value.ty));
+        self.unify(target.ty, ref_ty, span)?;
+
+        #[rustfmt::skip]
+        self.set_expr(
+            typed::ExprKind::Store {
+                target,
+                value
+            },
+            span,
+            Types::UNIT
         );
 
         Ok(())

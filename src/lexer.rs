@@ -59,6 +59,16 @@ pub enum TokenKind {
     If,
     #[token("else")]
     Else,
+    #[token("mut")]
+    Mut,
+    #[token("while")]
+    While,
+
+    #[token("&")]
+    Amp,
+    #[token("^")]
+    Caret,
+
     #[token("let")]
     Let,
     #[token("true")]

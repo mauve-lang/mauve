@@ -251,18 +251,6 @@ fn type_constraint_unit() {
 }
 
 #[test]
-fn assign() {
-    assert_eval!(
-        "
-            let a = 5;
-            a = a + 1;
-            a * 2
-        ",
-        Value::Number(12.0)
-    );
-}
-
-#[test]
 fn named_fn_def() {
     assert_eval!(
         "
@@ -342,4 +330,16 @@ fn comments() {
         ",
         Value::Number(3.0)
     );
+}
+
+#[test]
+fn assign() {
+    assert_eval!(
+        "
+            let mut x = 5;
+            x = x + 1;
+            x * 2
+        ",
+        Value::Number(12.0)
+    )
 }

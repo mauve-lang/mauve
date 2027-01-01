@@ -73,6 +73,7 @@ pub struct EffectDef<'ast> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bind<'ast> {
     pub ident: Ident<'ast>,
+    pub mutable: bool,
     pub expr: &'ast Expr<'ast>,
     pub span: Span,
     pub ty: TypeId,
@@ -119,8 +120,16 @@ pub struct Handle<'ast> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Assign<'ast> {
+    pub ident: Ident<'ast>,
+    pub expr: &'ast Expr<'ast>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stmt<'ast> {
     Bind(Bind<'ast>),
+    Assign(Assign<'ast>),
     Handle(Handle<'ast>),
     Expr(&'ast Expr<'ast>),
 }
@@ -163,10 +172,21 @@ pub enum ExprKind<'ast> {
         lhs: &'ast Expr<'ast>,
         rhs: &'ast Expr<'ast>,
     },
-    IfExpr {
+    RefVar(Ident<'ast>),
+    RefNew(&'ast Expr<'ast>),
+    Deref(&'ast Expr<'ast>),
+    Store {
+        target: &'ast Expr<'ast>,
+        value: &'ast Expr<'ast>,
+    },
+    If {
         cond: &'ast Expr<'ast>,
         then_expr: &'ast Expr<'ast>,
         else_expr: &'ast Expr<'ast>,
+    },
+    While {
+        cond: &'ast Expr<'ast>,
+        body: &'ast Expr<'ast>,
     },
     Effect {
         ident: Ident<'ast>,

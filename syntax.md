@@ -33,6 +33,7 @@ list_type = "[" type_expr "]" ;
 param_types = "(" (type_expr ("," type_expr)* ","?)? ")" ;
 lambda_type = "fn" param_types "->" type_expr ;
 unit_type = "()" ;
+ref_type = "&" type_expr ;
 
 constraint = ":" type_expr ;
 
@@ -40,21 +41,23 @@ type_expr = unit_type
           | "(" type_expr ")"
           | type_ident
           | list_type
-          | lambda_type ;
+          | lambda_type
+          | ref_type ;
 
 expr = if_expr
+     | while_expr
      | lambda
      | cmp ;
 
 cmp = add (("==" | "!=" | "<" | ">" | "<=" | ">=") add)? ;
 add = mul (("+" | "-") mul)* ;
 mul = unary (("*" | "/") unary)* ;
-unary = ("-" | "!") unary
+unary = ("-" | "!" | "&") unary
       | postfix ;
 
 call = "(" (expr ("," expr)* ","?)? ")" ;
 access = "." ident ;
-postfix = atom (call | access)* ;
+postfix = atom (call | access | "^")* ;
 
 context_path = "~" ident ("." ident)* ;
 
@@ -66,15 +69,18 @@ atom = context_path
      | struct_expr ;
 
 if_expr = "if" expr ":" group "else" (group | if_expr) ;
+while_expr = "while" expr ":" group ;
 
 lambda_param = ident constraint? ;
 lambda = "|" (lambda_param ("," lambda_param)*)? "|" ":" expr ;
 
-bind = "let" (ident | context_path) constraint? "=" expr ;
+bind = "let" "mut"? (ident | context_path) constraint? "=" expr ;
 assign = ident "=" expr ;
+store = postfix "^" "=" expr ;
 
 stmt = bind
      | assign
+     | store
      | expr ;
 
 seq = (stmt ";")* expr? ;

@@ -24,6 +24,7 @@ pub struct TypeVar<'ast> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bind<'ast> {
     pub ident: Ident<'ast>,
+    pub mutable: bool,
     pub constraint: Option<Type>,
     pub expr: &'ast Expr<'ast>,
     pub span: Span,
@@ -35,12 +36,14 @@ impl<'ast> Bind<'ast> {
         constraint: Option<Type>,
         expr: &'ast Expr<'ast>,
         span: Span,
+        mutable: bool,
     ) -> Self {
         Self {
             ident,
             constraint,
             expr,
             span,
+            mutable,
         }
     }
 }
@@ -183,10 +186,28 @@ pub enum Expr<'ast> {
         rhs: &'ast Expr<'ast>,
         span: Span,
     },
-    IfExpr {
+    If {
         cond: &'ast Expr<'ast>,
         then_expr: &'ast Expr<'ast>,
         else_expr: &'ast Expr<'ast>,
+        span: Span,
+    },
+    While {
+        cond: &'ast Expr<'ast>,
+        body: &'ast Expr<'ast>,
+        span: Span,
+    },
+    Ref {
+        expr: &'ast Expr<'ast>,
+        span: Span,
+    },
+    Deref {
+        expr: &'ast Expr<'ast>,
+        span: Span,
+    },
+    Store {
+        target: &'ast Expr<'ast>,
+        value: &'ast Expr<'ast>,
         span: Span,
     },
     Effect(Ident<'ast>),
@@ -207,10 +228,18 @@ impl<'ast> Expr<'ast> {
             Expr::Seq { span, .. } => *span,
             Expr::Struct { span, .. } => *span,
             Expr::App { span, .. } => *span,
-            Expr::IfExpr { span, .. } => *span,
+            Expr::If { span, .. } => *span,
             Expr::TypeIdent(TypeIdent { span, .. }) => *span,
             Expr::Unit(span) => *span,
+            Expr::While { span, .. } => *span,
             Expr::Effect(ident) => ident.span,
+            Expr::Ref { expr, span } => *span,
+            Expr::Deref { expr, span } => *span,
+            Expr::Store {
+                target,
+                value,
+                span,
+            } => *span,
         }
     }
 }
