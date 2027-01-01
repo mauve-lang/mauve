@@ -102,6 +102,7 @@ pub struct Handler {
     kind: EffectKind,
     value: Object,
     context: Context,
+    delimiter: Rc<()>,
 }
 
 type Context = HashTrieMap<&'static str, Rc<Handler>>;
@@ -194,7 +195,7 @@ pub enum Frame {
     Deref,
     Store(Object),
     StoreTarget(&'static typed::Expr<'static>, Scope),
-    Handler(Rc<Handler>),
+    Delimiter(Rc<()>),
 }
 
 pub struct Eval {
@@ -406,11 +407,8 @@ impl Eval {
                             kind: handle.kind,
                             value,
                             context: scope.context.clone(),
+                            delimiter: self.delimiter(handle.kind),
                         });
-
-                        if handler.kind == EffectKind::Ctl {
-                            self.frames.push(Frame::Handler(handler.clone()));
-                        }
 
                         scope.handle(handle.ident.name, handler)
                     }
@@ -445,7 +443,7 @@ impl Eval {
                 values.insert(field, value);
                 self.fields(name, rest, values, scope)
             }
-            Frame::Handler(_) => Control::Return(value),
+            Frame::Delimiter(_) => Control::Return(value),
             Frame::WhileCond { cond, body, scope } => match value {
                 Object::Bool(true) => {
                     self.frames.push(Frame::WhileBody {
@@ -478,11 +476,23 @@ impl Eval {
         }
     }
 
+    fn delimiter(&mut self, kind: EffectKind) -> Rc<()> {
+        if let Some(Frame::Delimiter(delimiter)) = self.frames.last() {
+            return delimiter.clone();
+        }
+
+        let delimiter = Rc::new(());
+        if kind == EffectKind::Ctl {
+            self.frames.push(Frame::Delimiter(delimiter.clone()));
+        }
+        delimiter
+    }
+
     fn capture(&mut self, handler: &Rc<Handler>) -> Object {
         let mut frames = Vec::new();
 
         while let Some(frame) = self.frames.pop() {
-            let found = matches!(&frame, Frame::Handler(h) if Rc::ptr_eq(h, handler));
+            let found = matches!(&frame, Frame::Delimiter(delimiter) if Rc::ptr_eq(delimiter, &handler.delimiter));
             frames.push(frame);
 
             if found {
