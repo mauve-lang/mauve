@@ -8,24 +8,39 @@ use std::rc::Rc;
 
 pub struct NativeFn {
     pub name: String,
-    pub fun: Box<dyn Fn(Value) -> Value + 'static>,
-    pub arg_ty: Type,
-    pub ret_ty: Type,
+    pub params: Vec<Type>,
+    pub ret: Type,
+    pub fun: Box<dyn Fn(&[Value]) -> Value + 'static>,
+}
+
+impl NativeFn {
+    pub fn ty(&self) -> Type {
+        let unit = [Type::Unit];
+        let params = if self.params.is_empty() {
+            &unit[..]
+        } else {
+            &self.params[..]
+        };
+
+        params.iter().rev().fold(self.ret.clone(), |ret, param| {
+            Type::Lambda(Box::new(param.clone()), Box::new(ret))
+        })
+    }
 }
 
 impl std::fmt::Debug for NativeFn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeFn")
             .field("name", &self.name)
-            .field("arg_ty", &self.arg_ty)
-            .field("ret_ty", &self.ret_ty)
+            .field("params", &self.params)
+            .field("ret", &self.ret)
             .finish()
     }
 }
 
 impl PartialEq for NativeFn {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.arg_ty == other.arg_ty && self.ret_ty == other.ret_ty
+        self.name == other.name && self.params == other.params && self.ret == other.ret
     }
 }
 
@@ -54,7 +69,10 @@ pub enum Object<'ast> {
         scope: Scope<'ast>,
     },
     Unit,
-    NativeFn(Rc<NativeFn>),
+    NativeFn {
+        native: Rc<NativeFn>,
+        args: Vec<Object<'ast>>,
+    },
     Effect {
         name: &'ast str,
         arity: usize,
@@ -167,36 +185,56 @@ pub enum Frame<'ast> {
 }
 
 pub struct Eval<'ast> {
-    bump: &'ast Bump,
     frames: Vec<Frame<'ast>>,
     fns: HashMap<&'ast str, typed::FnDef<'ast>>,
+    structs: HashMap<&'ast str, typed::StructDef<'ast>>,
     globals: Scope<'ast>,
 }
 
 impl<'ast> Eval<'ast> {
-    pub fn new(bump: &'ast Bump, globals: HashMap<String, Value>) -> Self {
-        let mut eval = Self {
-            bump,
-            frames: Vec::new(),
-            fns: HashMap::new(),
-            globals: Scope::default(),
-        };
-
-        for (name, value) in globals {
-            let object = eval.object(&value);
-            eval.globals = eval.globals.insert(bump.alloc_str(&name), object);
+    pub fn new(
+        bump: &'ast Bump,
+        program: &typed::Program<'ast>,
+        natives: HashMap<String, NativeFn>,
+    ) -> Self {
+        let mut globals = Scope::default();
+        for (name, native) in natives {
+            let object = Object::NativeFn {
+                native: Rc::new(native),
+                args: Vec::new(),
+            };
+            globals = globals.insert(bump.alloc_str(&name), object);
         }
 
-        eval
+        Self {
+            frames: Vec::new(),
+            fns: program.fns.iter().map(|f| (f.name.name, *f)).collect(),
+            structs: program.structs.iter().map(|s| (s.name.name, *s)).collect(),
+            globals,
+        }
     }
 
-    pub fn eval_program(&mut self, program: &typed::Program<'ast>) -> Value {
-        for f in program.fns.iter() {
-            self.fns.insert(f.name.name, *f);
+    pub fn fn_def(&self, name: &str) -> Option<typed::FnDef<'ast>> {
+        self.fns.get(name).copied()
+    }
+
+    pub fn run_main(&mut self, expr: &'ast typed::Expr<'ast>) -> Object<'ast> {
+        self.run(Control::Eval(expr, self.globals.clone()))
+    }
+
+    pub fn call(&mut self, f: typed::FnDef<'ast>, args: Vec<Object<'ast>>) -> Object<'ast> {
+        for arg in args.into_iter().rev() {
+            self.frames
+                .push(Frame::AppEvalFn(arg, self.globals.context.clone()));
         }
 
-        let object = self.run(Control::Eval(program.expr, self.globals.clone()));
-        self.value(&object)
+        let lambda = Object::Lambda {
+            params: f.params,
+            body: f.body,
+            scope: self.globals.clone(),
+        };
+
+        self.run(Control::Return(lambda))
     }
 
     fn run(&mut self, mut control: Control<'ast>) -> Object<'ast> {
@@ -534,8 +572,17 @@ impl<'ast> Eval<'ast> {
                     })
                 }
             }
-            Object::NativeFn(native_fn) => {
-                let result = (native_fn.fun)(self.value(&arg));
+            Object::NativeFn { native, mut args } => {
+                args.push(arg);
+                if args.len() < native.params.len().max(1) {
+                    return Control::Return(Object::NativeFn { native, args });
+                }
+
+                let values: Vec<Value> = args[..native.params.len()]
+                    .iter()
+                    .map(|arg| self.value(arg))
+                    .collect();
+                let result = (native.fun)(&values);
                 Control::Return(self.object(&result))
             }
             Object::Effect {
@@ -583,7 +630,7 @@ impl<'ast> Eval<'ast> {
         Control::Return(handler.value.clone())
     }
 
-    fn value(&self, object: &Object<'ast>) -> Value {
+    pub fn value(&self, object: &Object<'ast>) -> Value {
         match object {
             Object::Number(n) => Value::Number(*n),
             Object::String(s) => Value::String(s.clone()),
@@ -602,31 +649,41 @@ impl<'ast> Eval<'ast> {
                 Value::Lambda
             }
             Object::Unit => Value::Unit,
-            Object::NativeFn(native_fn) => Value::NativeFn(native_fn.clone()),
+            Object::NativeFn { native, args } if args.is_empty() => Value::NativeFn(native.clone()),
+            Object::NativeFn { .. } => Value::Lambda,
             Object::Cell(_) => unreachable!(),
             Object::Ref(cell) => self.value(&cell.borrow()),
         }
     }
 
-    fn object(&self, value: &Value) -> Object<'ast> {
+    pub fn object(&self, value: &Value) -> Object<'ast> {
         match value {
             Value::Number(n) => Object::Number(*n),
             Value::String(s) => Object::String(s.clone()),
             Value::Bool(b) => Object::Bool(*b),
             Value::Struct(name, fields) => {
-                let mut map = HashMap::with_capacity(fields.len());
-                for (key, field) in fields.iter() {
-                    map.insert(&*self.bump.alloc_str(key), self.object(field));
-                }
+                let def = self
+                    .structs
+                    .get(name.as_str())
+                    .unwrap_or_else(|| panic!("unknown struct {name}"));
 
-                Object::Struct(self.bump.alloc_str(name), Rc::new(map))
+                let map = def
+                    .fields
+                    .iter()
+                    .map(|field| (field.ident.name, self.object(&fields[field.ident.name])))
+                    .collect();
+
+                Object::Struct(def.name.name, Rc::new(map))
             }
             Value::List(values) => {
                 Object::List(Rc::new(values.iter().map(|v| self.object(v)).collect()))
             }
             Value::Lambda => unreachable!(),
             Value::Unit => Object::Unit,
-            Value::NativeFn(native_fn) => Object::NativeFn(native_fn.clone()),
+            Value::NativeFn(native) => Object::NativeFn {
+                native: native.clone(),
+                args: Vec::new(),
+            },
         }
     }
 }

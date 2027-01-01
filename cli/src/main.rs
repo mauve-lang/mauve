@@ -20,29 +20,29 @@ fn builtins() -> HashMap<String, NativeFn> {
         "print".into(),
         NativeFn {
             name: "print".into(),
-            fun: Box::new(|val| {
-                if let Value::String(s) = &val {
+            params: vec![Type::String],
+            ret: Type::Unit,
+            fun: Box::new(|args| {
+                if let Value::String(s) = &args[0] {
                     println!("{s}");
                 }
                 Value::Unit
             }),
-            arg_ty: Type::String,
-            ret_ty: Type::Unit,
         },
     );
     builtins.insert(
         "str".into(),
         NativeFn {
             name: "str".into(),
-            fun: Box::new(|val| {
-                if let Value::Number(n) = &val {
+            params: vec![Type::Number],
+            ret: Type::String,
+            fun: Box::new(|args| {
+                if let Value::Number(n) = &args[0] {
                     Value::String(Rc::new(n.to_string()))
                 } else {
                     Value::String(Rc::new("".to_string()))
                 }
             }),
-            arg_ty: Type::Number,
-            ret_ty: Type::String,
         },
     );
     builtins
