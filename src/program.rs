@@ -9,20 +9,27 @@ use std::collections::HashMap;
 
 pub struct Handle(u32);
 
-pub enum Arg {
+pub enum Arg<'a> {
     Value(Value),
     Handle(Handle),
+    Ref(&'a Handle),
 }
 
-impl From<Value> for Arg {
+impl From<Value> for Arg<'_> {
     fn from(value: Value) -> Self {
         Arg::Value(value)
     }
 }
 
-impl From<Handle> for Arg {
+impl From<Handle> for Arg<'_> {
     fn from(handle: Handle) -> Self {
         Arg::Handle(handle)
+    }
+}
+
+impl<'a> From<&'a Handle> for Arg<'a> {
+    fn from(handle: &'a Handle) -> Self {
+        Arg::Ref(handle)
     }
 }
 
@@ -77,12 +84,12 @@ impl Program {
         Some(self.state.program.types.to_type(f.name.ty))
     }
 
-    pub fn call(&mut self, name: &str, args: Vec<Arg>) -> Result<Handle, crate::Error> {
+    pub fn call(&mut self, name: &str, args: Vec<Arg<'_>>) -> Result<Handle, crate::Error> {
         let object = self.state.call(name, args)?;
         Ok(self.state.hold(object))
     }
 
-    pub fn run(&mut self, name: &str, args: Vec<Arg>) -> Result<(), crate::Error> {
+    pub fn run(&mut self, name: &str, args: Vec<Arg<'_>>) -> Result<(), crate::Error> {
         self.state.call(name, args)?;
         Ok(())
     }
@@ -166,7 +173,7 @@ impl State {
         })
     }
 
-    fn call(&mut self, name: &str, args: Vec<Arg>) -> Result<Object, Error> {
+    fn call(&mut self, name: &str, args: Vec<Arg<'_>>) -> Result<Object, Error> {
         let f = self
             .eval
             .fn_def(name)
@@ -206,6 +213,7 @@ impl State {
             .map(|arg| match arg {
                 Arg::Value(value) => self.eval.object(&value),
                 Arg::Handle(handle) => self.take(handle),
+                Arg::Ref(handle) => self.get(handle).clone(),
             })
             .collect();
 
