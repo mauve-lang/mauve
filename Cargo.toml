@@ -10,6 +10,7 @@ repository = "https://github.com/mauve-lang/mauve"
 
 [dependencies]
 bumpalo = { version = "3.19.1", features = ["collections", "boxed"] }
+dumpster = "2.1.0"
 logos = "0.16.0"
 miette = { version = "7.6.0", features = ["fancy"] }
 rpds = "1.2.0"

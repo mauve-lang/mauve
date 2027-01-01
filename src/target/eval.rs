@@ -1,6 +1,8 @@
 use crate::ast::{EffectKind, typed};
 use crate::types::Type;
 use bumpalo::Bump;
+use dumpster::unsync::Gc;
+use dumpster::{TraceWith, Visitor};
 use rpds::HashTrieMap;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -57,72 +59,83 @@ pub enum Value {
 }
 
 #[derive(Debug, Clone)]
-pub enum Object<'ast> {
+pub enum Object {
     Number(f64),
     String(Rc<String>),
     Bool(bool),
-    Struct(&'ast str, Rc<HashMap<&'ast str, Object<'ast>>>),
-    List(Rc<Vec<Object<'ast>>>),
+    Struct(&'static str, Gc<HashMap<&'static str, Object>>),
+    List(Gc<Vec<Object>>),
     Lambda {
-        params: &'ast [typed::Param<'ast>],
-        body: &'ast typed::Expr<'ast>,
-        scope: Scope<'ast>,
+        params: &'static [typed::Param<'static>],
+        body: &'static typed::Expr<'static>,
+        scope: Scope,
     },
     Unit,
     NativeFn {
         native: Rc<NativeFn>,
-        args: Vec<Object<'ast>>,
+        args: Vec<Object>,
     },
     Effect {
-        name: &'ast str,
+        name: &'static str,
         arity: usize,
-        args: Vec<Object<'ast>>,
+        args: Vec<Object>,
     },
-    Continuation(Rc<[Frame<'ast>]>),
-    // TODO: dumpster gc/mark and sweep garbage collection instead of Rc
-    Ref(Rc<RefCell<Object<'ast>>>),
-    Cell(Rc<RefCell<Object<'ast>>>),
+    Continuation(Rc<[Frame]>),
+    Ref(Gc<RefCell<Object>>),
+    Cell(Gc<RefCell<Object>>),
+}
+
+unsafe impl<V: Visitor> TraceWith<V> for Object {
+    fn accept(&self, visitor: &mut V) -> Result<(), ()> {
+        match self {
+            Object::Struct(_, fields) => fields.accept(visitor),
+            Object::List(items) => items.accept(visitor),
+            Object::Cell(cell) | Object::Ref(cell) => cell.accept(visitor),
+            Object::NativeFn { args, .. } | Object::Effect { args, .. } => args.accept(visitor),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug)]
-pub struct Handler<'ast> {
+pub struct Handler {
     kind: EffectKind,
-    value: Object<'ast>,
-    context: Context<'ast>,
+    value: Object,
+    context: Context,
 }
 
-type Context<'ast> = HashTrieMap<&'ast str, Rc<Handler<'ast>>>;
+type Context = HashTrieMap<&'static str, Rc<Handler>>;
 
 #[derive(Debug, Clone, Default)]
-pub struct Scope<'ast> {
-    vars: HashTrieMap<&'ast str, Object<'ast>>,
-    context: Context<'ast>,
+pub struct Scope {
+    vars: HashTrieMap<&'static str, Object>,
+    context: Context,
 }
 
-impl<'ast> Scope<'ast> {
+impl Scope {
     #[inline]
-    pub fn get(&self, name: &str) -> &Object<'ast> {
+    pub fn get(&self, name: &str) -> &Object {
         self.vars.get(name).unwrap()
     }
 
     #[inline]
-    pub fn try_get(&self, name: &str) -> Option<&Object<'ast>> {
+    pub fn try_get(&self, name: &str) -> Option<&Object> {
         self.vars.get(name)
     }
 
     #[inline]
-    pub fn insert(&self, key: &'ast str, value: Object<'ast>) -> Self {
+    pub fn insert(&self, key: &'static str, value: Object) -> Self {
         Self {
             vars: self.vars.insert(key, value),
             context: self.context.clone(),
         }
     }
 
-    fn handle(&self, name: &'ast str, handler: Rc<Handler<'ast>>) -> Self {
+    fn handle(&self, name: &'static str, handler: Rc<Handler>) -> Self {
         self.with_context(self.context.insert(name, handler))
     }
 
-    fn with_context(&self, context: Context<'ast>) -> Self {
+    fn with_context(&self, context: Context) -> Self {
         Self {
             vars: self.vars.clone(),
             context,
@@ -130,71 +143,71 @@ impl<'ast> Scope<'ast> {
     }
 }
 
-enum Control<'ast> {
-    Eval(&'ast typed::Expr<'ast>, Scope<'ast>),
-    Return(Object<'ast>),
+enum Control {
+    Eval(&'static typed::Expr<'static>, Scope),
+    Return(Object),
 }
 
 #[derive(Debug, Clone)]
-pub enum Frame<'ast> {
+pub enum Frame {
     Unary(typed::UnaryOp),
-    BinaryRhs(typed::BinaryOp, &'ast typed::Expr<'ast>, Scope<'ast>),
-    Binary(typed::BinaryOp, Object<'ast>),
-    Access(&'ast str),
-    App(&'ast typed::Expr<'ast>, Scope<'ast>),
-    AppEvalArgs(Object<'ast>, Context<'ast>),
-    AppEvalFn(Object<'ast>, Context<'ast>),
+    BinaryRhs(typed::BinaryOp, &'static typed::Expr<'static>, Scope),
+    Binary(typed::BinaryOp, Object),
+    Access(&'static str),
+    App(&'static typed::Expr<'static>, Scope),
+    AppEvalArgs(Object, Context),
+    AppEvalFn(Object, Context),
     If(
-        &'ast typed::Expr<'ast>,
-        &'ast typed::Expr<'ast>,
-        Scope<'ast>,
+        &'static typed::Expr<'static>,
+        &'static typed::Expr<'static>,
+        Scope,
     ),
     WhileCond {
-        cond: &'ast typed::Expr<'ast>,
-        body: &'ast typed::Expr<'ast>,
-        scope: Scope<'ast>,
+        cond: &'static typed::Expr<'static>,
+        body: &'static typed::Expr<'static>,
+        scope: Scope,
     },
     WhileBody {
-        cond: &'ast typed::Expr<'ast>,
-        body: &'ast typed::Expr<'ast>,
-        scope: Scope<'ast>,
+        cond: &'static typed::Expr<'static>,
+        body: &'static typed::Expr<'static>,
+        scope: Scope,
     },
     Seq {
-        stmt: &'ast typed::Stmt<'ast>,
-        rest: &'ast [typed::Stmt<'ast>],
-        expr: &'ast typed::Expr<'ast>,
-        scope: Scope<'ast>,
+        stmt: &'static typed::Stmt<'static>,
+        rest: &'static [typed::Stmt<'static>],
+        expr: &'static typed::Expr<'static>,
+        scope: Scope,
     },
     List {
-        rest: &'ast [typed::Expr<'ast>],
-        items: Vec<Object<'ast>>,
-        scope: Scope<'ast>,
+        rest: &'static [typed::Expr<'static>],
+        items: Vec<Object>,
+        scope: Scope,
     },
     Struct {
-        name: &'ast str,
-        field: &'ast str,
-        rest: &'ast [typed::Bind<'ast>],
-        values: HashMap<&'ast str, Object<'ast>>,
-        scope: Scope<'ast>,
+        name: &'static str,
+        field: &'static str,
+        rest: &'static [typed::Bind<'static>],
+        values: HashMap<&'static str, Object>,
+        scope: Scope,
     },
     RefNew,
     Deref,
-    Store(Object<'ast>),
-    StoreTarget(&'ast typed::Expr<'ast>, Scope<'ast>),
-    Handler(Rc<Handler<'ast>>),
+    Store(Object),
+    StoreTarget(&'static typed::Expr<'static>, Scope),
+    Handler(Rc<Handler>),
 }
 
-pub struct Eval<'ast> {
-    frames: Vec<Frame<'ast>>,
-    fns: HashMap<&'ast str, typed::FnDef<'ast>>,
-    structs: HashMap<&'ast str, typed::StructDef<'ast>>,
-    globals: Scope<'ast>,
+pub struct Eval {
+    frames: Vec<Frame>,
+    fns: HashMap<&'static str, typed::FnDef<'static>>,
+    structs: HashMap<&'static str, typed::StructDef<'static>>,
+    globals: Scope,
 }
 
-impl<'ast> Eval<'ast> {
+impl Eval {
     pub fn new(
-        bump: &'ast Bump,
-        program: &typed::Program<'ast>,
+        bump: &'static Bump,
+        program: &typed::Program<'static>,
         natives: HashMap<String, NativeFn>,
     ) -> Self {
         let mut globals = Scope::default();
@@ -214,15 +227,15 @@ impl<'ast> Eval<'ast> {
         }
     }
 
-    pub fn fn_def(&self, name: &str) -> Option<typed::FnDef<'ast>> {
+    pub fn fn_def(&self, name: &str) -> Option<typed::FnDef<'static>> {
         self.fns.get(name).copied()
     }
 
-    pub fn run_main(&mut self, expr: &'ast typed::Expr<'ast>) -> Object<'ast> {
+    pub fn run_main(&mut self, expr: &'static typed::Expr<'static>) -> Object {
         self.run(Control::Eval(expr, self.globals.clone()))
     }
 
-    pub fn call(&mut self, f: typed::FnDef<'ast>, args: Vec<Object<'ast>>) -> Object<'ast> {
+    pub fn call(&mut self, f: typed::FnDef<'static>, args: Vec<Object>) -> Object {
         for arg in args.into_iter().rev() {
             self.frames
                 .push(Frame::AppEvalFn(arg, self.globals.context.clone()));
@@ -237,7 +250,7 @@ impl<'ast> Eval<'ast> {
         self.run(Control::Return(lambda))
     }
 
-    fn run(&mut self, mut control: Control<'ast>) -> Object<'ast> {
+    fn run(&mut self, mut control: Control) -> Object {
         loop {
             control = match control {
                 Control::Eval(expr, scope) => self.eval(expr, scope),
@@ -249,7 +262,7 @@ impl<'ast> Eval<'ast> {
         }
     }
 
-    fn eval(&mut self, expr: &'ast typed::Expr<'ast>, scope: Scope<'ast>) -> Control<'ast> {
+    fn eval(&mut self, expr: &'static typed::Expr<'static>, scope: Scope) -> Control {
         use typed::ExprKind;
 
         match expr.kind {
@@ -340,10 +353,10 @@ impl<'ast> Eval<'ast> {
 
     fn while_cond(
         &mut self,
-        cond: &'ast typed::Expr<'ast>,
-        body: &'ast typed::Expr<'ast>,
-        scope: Scope<'ast>,
-    ) -> Control<'ast> {
+        cond: &'static typed::Expr<'static>,
+        body: &'static typed::Expr<'static>,
+        scope: Scope,
+    ) -> Control {
         self.frames.push(Frame::WhileCond {
             cond,
             body,
@@ -353,7 +366,7 @@ impl<'ast> Eval<'ast> {
         Control::Eval(cond, scope)
     }
 
-    fn resume(&mut self, frame: Frame<'ast>, value: Object<'ast>) -> Control<'ast> {
+    fn resume(&mut self, frame: Frame, value: Object) -> Control {
         match frame {
             Frame::Unary(op) => Control::Return(unary(op, value)),
             Frame::BinaryRhs(op, rhs, scope) => {
@@ -385,7 +398,7 @@ impl<'ast> Eval<'ast> {
             } => {
                 let scope = match stmt {
                     typed::Stmt::Bind(bind) if bind.mutable => {
-                        scope.insert(bind.ident.name, Object::Cell(Rc::new(RefCell::new(value))))
+                        scope.insert(bind.ident.name, Object::Cell(Gc::new(RefCell::new(value))))
                     }
                     typed::Stmt::Bind(bind) => scope.insert(bind.ident.name, value),
                     typed::Stmt::Handle(handle) => {
@@ -407,7 +420,7 @@ impl<'ast> Eval<'ast> {
                             unreachable!()
                         };
 
-                        *cell.borrow_mut() = value;
+                        cell.replace(value);
                         scope
                     }
                 };
@@ -446,14 +459,14 @@ impl<'ast> Eval<'ast> {
                 _ => unreachable!(),
             },
             Frame::WhileBody { cond, body, scope } => self.while_cond(cond, body, scope),
-            Frame::RefNew => Control::Return(Object::Ref(Rc::new(RefCell::new(value)))),
+            Frame::RefNew => Control::Return(Object::Ref(Gc::new(RefCell::new(value)))),
             Frame::Deref => match value {
                 Object::Ref(cell) => Control::Return(cell.borrow().clone()),
                 _ => unreachable!(),
             },
             Frame::Store(target) => match target {
                 Object::Ref(cell) => {
-                    *cell.borrow_mut() = value;
+                    cell.replace(value);
                     Control::Return(Object::Unit)
                 }
                 _ => unreachable!(),
@@ -465,7 +478,7 @@ impl<'ast> Eval<'ast> {
         }
     }
 
-    fn capture(&mut self, handler: &Rc<Handler<'ast>>) -> Object<'ast> {
+    fn capture(&mut self, handler: &Rc<Handler>) -> Object {
         let mut frames = Vec::new();
 
         while let Some(frame) = self.frames.pop() {
@@ -483,10 +496,10 @@ impl<'ast> Eval<'ast> {
 
     fn seq(
         &mut self,
-        stmts: &'ast [typed::Stmt<'ast>],
-        expr: &'ast typed::Expr<'ast>,
-        scope: Scope<'ast>,
-    ) -> Control<'ast> {
+        stmts: &'static [typed::Stmt<'static>],
+        expr: &'static typed::Expr<'static>,
+        scope: Scope,
+    ) -> Control {
         let Some((stmt, rest)) = stmts.split_first() else {
             return Control::Eval(expr, scope);
         };
@@ -509,12 +522,12 @@ impl<'ast> Eval<'ast> {
 
     fn list(
         &mut self,
-        exprs: &'ast [typed::Expr<'ast>],
-        items: Vec<Object<'ast>>,
-        scope: Scope<'ast>,
-    ) -> Control<'ast> {
+        exprs: &'static [typed::Expr<'static>],
+        items: Vec<Object>,
+        scope: Scope,
+    ) -> Control {
         let Some((first, rest)) = exprs.split_first() else {
-            return Control::Return(Object::List(Rc::new(items)));
+            return Control::Return(Object::List(Gc::new(items)));
         };
 
         self.frames.push(Frame::List {
@@ -527,13 +540,13 @@ impl<'ast> Eval<'ast> {
 
     fn fields(
         &mut self,
-        name: &'ast str,
-        fields: &'ast [typed::Bind<'ast>],
-        values: HashMap<&'ast str, Object<'ast>>,
-        scope: Scope<'ast>,
-    ) -> Control<'ast> {
+        name: &'static str,
+        fields: &'static [typed::Bind<'static>],
+        values: HashMap<&'static str, Object>,
+        scope: Scope,
+    ) -> Control {
         let Some((field, rest)) = fields.split_first() else {
-            return Control::Return(Object::Struct(name, Rc::new(values)));
+            return Control::Return(Object::Struct(name, Gc::new(values)));
         };
 
         self.frames.push(Frame::Struct {
@@ -547,12 +560,7 @@ impl<'ast> Eval<'ast> {
         Control::Eval(field.expr, scope)
     }
 
-    fn apply(
-        &mut self,
-        f: Object<'ast>,
-        arg: Object<'ast>,
-        context: Context<'ast>,
-    ) -> Control<'ast> {
+    fn apply(&mut self, f: Object, arg: Object, context: Context) -> Control {
         match f {
             Object::Lambda {
                 params,
@@ -605,12 +613,7 @@ impl<'ast> Eval<'ast> {
         }
     }
 
-    fn perform(
-        &mut self,
-        name: &str,
-        args: Vec<Object<'ast>>,
-        context: Context<'ast>,
-    ) -> Control<'ast> {
+    fn perform(&mut self, name: &str, args: Vec<Object>, context: Context) -> Control {
         let handler = context
             .get(name)
             .unwrap_or_else(|| panic!("unhandled effect ~{name}"))
@@ -630,7 +633,7 @@ impl<'ast> Eval<'ast> {
         Control::Return(handler.value.clone())
     }
 
-    pub fn value(&self, object: &Object<'ast>) -> Value {
+    pub fn value(&self, object: &Object) -> Value {
         match object {
             Object::Number(n) => Value::Number(*n),
             Object::String(s) => Value::String(s.clone()),
@@ -656,7 +659,7 @@ impl<'ast> Eval<'ast> {
         }
     }
 
-    pub fn object(&self, value: &Value) -> Object<'ast> {
+    pub fn object(&self, value: &Value) -> Object {
         match value {
             Value::Number(n) => Object::Number(*n),
             Value::String(s) => Object::String(s.clone()),
@@ -673,10 +676,10 @@ impl<'ast> Eval<'ast> {
                     .map(|field| (field.ident.name, self.object(&fields[field.ident.name])))
                     .collect();
 
-                Object::Struct(def.name.name, Rc::new(map))
+                Object::Struct(def.name.name, Gc::new(map))
             }
             Value::List(values) => {
-                Object::List(Rc::new(values.iter().map(|v| self.object(v)).collect()))
+                Object::List(Gc::new(values.iter().map(|v| self.object(v)).collect()))
             }
             Value::Lambda => unreachable!(),
             Value::Unit => Object::Unit,
@@ -688,7 +691,7 @@ impl<'ast> Eval<'ast> {
     }
 }
 
-fn unary<'ast>(op: typed::UnaryOp, value: Object<'ast>) -> Object<'ast> {
+fn unary(op: typed::UnaryOp, value: Object) -> Object {
     match (op, value) {
         (typed::UnaryOp::Neg, Object::Number(n)) => Object::Number(-n),
         (typed::UnaryOp::Not, Object::Number(n)) => Object::Bool(n == 0.0),
@@ -697,7 +700,7 @@ fn unary<'ast>(op: typed::UnaryOp, value: Object<'ast>) -> Object<'ast> {
     }
 }
 
-fn binary<'ast>(op: typed::BinaryOp, lhs: Object<'ast>, rhs: Object<'ast>) -> Object<'ast> {
+fn binary(op: typed::BinaryOp, lhs: Object, rhs: Object) -> Object {
     use typed::BinaryOp::*;
 
     match (lhs, rhs) {

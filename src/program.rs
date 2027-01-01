@@ -45,7 +45,7 @@ pub enum Error {
 }
 
 pub struct Program {
-    state: State<'static>,
+    state: State,
     arena: Arena,
 }
 
@@ -54,6 +54,10 @@ impl Program {
         source: impl Into<Box<str>>,
         natives: HashMap<String, NativeFn>,
     ) -> Result<Self, crate::Error> {
+        dumpster::unsync::set_collect_condition(|info| {
+            info.n_gcs_dropped_since_last_collect() > 10_000
+        });
+
         let arena = Arena::new(source.into());
         let state = State::new(arena.source(), arena.bump(), natives)?;
         Ok(Self { state, arena })
@@ -121,6 +125,7 @@ impl Arena {
 
 impl Drop for Arena {
     fn drop(&mut self) {
+        dumpster::unsync::collect();
         unsafe {
             drop(Box::from_raw(self.bump));
             drop(Box::from_raw(self.source));
@@ -128,17 +133,17 @@ impl Drop for Arena {
     }
 }
 
-struct State<'ast> {
-    eval: Eval<'ast>,
-    program: typed::Program<'ast>,
-    handles: Vec<Option<Object<'ast>>>,
+struct State {
+    eval: Eval,
+    program: typed::Program<'static>,
+    handles: Vec<Option<Object>>,
     free: Vec<u32>,
 }
 
-impl<'ast> State<'ast> {
+impl State {
     fn new(
-        source: &'ast str,
-        bump: &'ast Bump,
+        source: &'static str,
+        bump: &'static Bump,
         natives: HashMap<String, NativeFn>,
     ) -> Result<Self, crate::Error> {
         let ast = Parser::new(TokenIter::from(Lexer::new(source)), source, bump).parse()?;
@@ -161,7 +166,7 @@ impl<'ast> State<'ast> {
         })
     }
 
-    fn call(&mut self, name: &str, args: Vec<Arg>) -> Result<Object<'ast>, Error> {
+    fn call(&mut self, name: &str, args: Vec<Arg>) -> Result<Object, Error> {
         let f = self
             .eval
             .fn_def(name)
@@ -236,7 +241,7 @@ impl<'ast> State<'ast> {
             })
     }
 
-    fn hold(&mut self, object: Object<'ast>) -> Handle {
+    fn hold(&mut self, object: Object) -> Handle {
         match self.free.pop() {
             Some(slot) => {
                 self.handles[slot as usize] = Some(object);
@@ -249,11 +254,11 @@ impl<'ast> State<'ast> {
         }
     }
 
-    fn get(&self, handle: &Handle) -> &Object<'ast> {
+    fn get(&self, handle: &Handle) -> &Object {
         self.handles[handle.0 as usize].as_ref().unwrap()
     }
 
-    fn take(&mut self, handle: Handle) -> Object<'ast> {
+    fn take(&mut self, handle: Handle) -> Object {
         self.free.push(handle.0);
         self.handles[handle.0 as usize].take().unwrap()
     }
