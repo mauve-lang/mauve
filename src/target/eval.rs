@@ -619,6 +619,20 @@ impl Eval {
                 self.frames.extend(frames.iter().cloned());
                 Control::Return(arg)
             }
+            Object::List(items) => {
+                let Object::Number(index) = arg else {
+                    unreachable!()
+                };
+                match items.get(index as usize) {
+                    Some(item) if index.fract() == 0.0 && index >= 0.0 => {
+                        Control::Return(item.clone())
+                    }
+                    _ => panic!(
+                        "index {index} out of bounds for list of length {}",
+                        items.len()
+                    ),
+                }
+            }
             _ => unreachable!(),
         }
     }

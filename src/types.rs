@@ -1267,6 +1267,22 @@ impl<'ast> TypeChecker<'ast> {
     fn visit_app(&mut self, lhs: &'ast Expr<'ast>, rhs: &'ast Expr<'ast>) -> Result<(), Error> {
         self.visit_expr(lhs)?;
         let ty_lhs = self.alloc_expr();
+
+        if let TypeKind::List(elem) = self.types.kind(ty_lhs.ty) {
+            self.visit_expr(rhs)?;
+            let ty_rhs = self.alloc_expr();
+            self.unify(ty_rhs.ty, Types::NUMBER, rhs.span())?;
+            self.set_expr(
+                typed::ExprKind::App {
+                    lhs: ty_lhs,
+                    rhs: ty_rhs,
+                },
+                lhs.span().to(rhs.span()),
+                elem,
+            );
+            return Ok(());
+        }
+
         let expected = match self.types.kind(ty_lhs.ty) {
             TypeKind::Lambda(param, _) => Some(param),
             _ => None,
