@@ -264,7 +264,7 @@ impl<'src: 'ast, 'ast> Parser<'src, 'ast> {
         let name = &self.source[span.range()];
 
         Ok(match name {
-            "Number" => Type::Number,
+            "F64" => Type::F64,
             "String" => Type::String,
             "Bool" => Type::Bool,
             _ => Type::Struct(name.to_string()),

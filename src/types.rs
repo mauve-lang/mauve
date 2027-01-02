@@ -16,7 +16,7 @@ pub enum Type {
     List(Box<Type>),
     Struct(String),
     Ref(Box<Type>),
-    Number,
+    F64,
     String,
     Bool,
     Unit,
@@ -47,7 +47,7 @@ impl fmt::Display for Type {
             }
             Type::List(t) => write!(f, "[{}]", t),
             Type::Struct(name) => write!(f, "{}", name),
-            Type::Number => write!(f, "Number"),
+            Type::F64 => write!(f, "F64"),
             Type::String => write!(f, "String"),
             Type::Bool => write!(f, "Bool"),
             Type::Unit => write!(f, "()"),
@@ -123,7 +123,7 @@ pub enum TypeKind<'ast> {
     Rigid(&'ast str),
     Struct(&'ast str),
     Ref(TypeId),
-    Number,
+    F64,
     String,
     Bool,
     Unit,
@@ -143,7 +143,7 @@ pub struct Types<'ast> {
 }
 
 impl<'ast> Types<'ast> {
-    pub const NUMBER: TypeId = TypeId(0);
+    pub const F64: TypeId = TypeId(0);
     pub const STRING: TypeId = TypeId(1);
     pub const BOOL: TypeId = TypeId(2);
     pub const UNIT: TypeId = TypeId(3);
@@ -155,7 +155,7 @@ impl<'ast> Types<'ast> {
             vars: Vec::new(),
         };
         for kind in [
-            TypeKind::Number,
+            TypeKind::F64,
             TypeKind::String,
             TypeKind::Bool,
             TypeKind::Unit,
@@ -215,7 +215,7 @@ impl<'ast> Types<'ast> {
             }
             TypeKind::List(ty) => Type::List(Box::new(self.to_type(ty))),
             TypeKind::Struct(name) => Type::Struct(name.to_string()),
-            TypeKind::Number => Type::Number,
+            TypeKind::F64 => Type::F64,
             TypeKind::String => Type::String,
             TypeKind::Bool => Type::Bool,
             TypeKind::Unit => Type::Unit,
@@ -523,7 +523,7 @@ impl<'ast> TypeChecker<'ast> {
                 let ty = self.lower_type(ty, vars);
                 self.types.intern(TypeKind::Ref(ty))
             }
-            Type::Number => Types::NUMBER,
+            Type::F64 => Types::F64,
             Type::String => Types::STRING,
             Type::Bool => Types::BOOL,
             Type::Unit => Types::UNIT,
@@ -1004,9 +1004,9 @@ impl<'ast> TypeChecker<'ast> {
 
     fn visit_num(&mut self, num: &'ast Num) -> Result<(), Error> {
         self.set_expr(
-            typed::ExprKind::Number(typed::Num(num.0, num.1, Types::NUMBER)),
+            typed::ExprKind::Number(typed::Num(num.0, num.1, Types::F64)),
             num.1,
-            Types::NUMBER,
+            Types::F64,
         );
         Ok(())
     }
@@ -1036,7 +1036,7 @@ impl<'ast> TypeChecker<'ast> {
 
         let span = ty_expr.span.to(expr.span());
         let inferred_ty = match op {
-            UnaryOp::Neg => self.unify(ty_expr.ty, Types::NUMBER, span)?,
+            UnaryOp::Neg => self.unify(ty_expr.ty, Types::F64, span)?,
             UnaryOp::Not => self.unify(ty_expr.ty, Types::BOOL, span)?,
         };
 
@@ -1074,16 +1074,16 @@ impl<'ast> TypeChecker<'ast> {
                 {
                     Types::STRING
                 } else {
-                    Types::NUMBER
+                    Types::F64
                 };
                 self.unify(ty_lhs.ty, operand_ty, span)?;
                 self.unify(ty_rhs.ty, operand_ty, span)?;
                 (operand_ty, operand_ty)
             }
             BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
-                self.unify(ty_lhs.ty, Types::NUMBER, span)?;
-                self.unify(ty_rhs.ty, Types::NUMBER, span)?;
-                (Types::NUMBER, Types::NUMBER)
+                self.unify(ty_lhs.ty, Types::F64, span)?;
+                self.unify(ty_rhs.ty, Types::F64, span)?;
+                (Types::F64, Types::F64)
             }
             BinaryOp::Eq
             | BinaryOp::NotEq
@@ -1271,7 +1271,7 @@ impl<'ast> TypeChecker<'ast> {
         if let TypeKind::List(elem) = self.types.kind(ty_lhs.ty) {
             self.visit_expr(rhs)?;
             let ty_rhs = self.alloc_expr();
-            self.unify(ty_rhs.ty, Types::NUMBER, rhs.span())?;
+            self.unify(ty_rhs.ty, Types::F64, rhs.span())?;
             self.set_expr(
                 typed::ExprKind::App {
                     lhs: ty_lhs,

@@ -59,7 +59,7 @@ impl<'de, 'a> de::Deserializer<'de> for Deserializer<'a> {
         V: Visitor<'de>,
     {
         match self.value {
-            Value::Number(n) => visitor.visit_f64(n),
+            Value::F64(n) => visitor.visit_f64(n),
             Value::String(s) => visitor.visit_string(s.to_string()),
             Value::Struct(_name, map) => {
                 let map_deserializer = MapDeserializer::new(map);

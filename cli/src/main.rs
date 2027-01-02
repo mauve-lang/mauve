@@ -34,10 +34,10 @@ fn builtins() -> HashMap<String, NativeFn> {
         "str".into(),
         NativeFn {
             name: "str".into(),
-            params: vec![Type::Number],
+            params: vec![Type::F64],
             ret: Type::String,
             fun: Box::new(|args| {
-                if let Value::Number(n) = &args[0] {
+                if let Value::F64(n) = &args[0] {
                     Value::String(Rc::new(n.to_string()))
                 } else {
                     Value::String(Rc::new("".to_string()))

@@ -223,7 +223,7 @@ impl State {
     fn check(&self, value: &Value, ty: &Type) -> bool {
         match (value, ty) {
             (_, Type::Var(_)) => true,
-            (Value::Number(_), Type::Number)
+            (Value::F64(_), Type::F64)
             | (Value::String(_), Type::String)
             | (Value::Bool(_), Type::Bool)
             | (Value::Unit, Type::Unit)

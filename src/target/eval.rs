@@ -48,7 +48,7 @@ impl PartialEq for NativeFn {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
-    Number(f64),
+    F64(f64),
     String(Rc<String>),
     Bool(bool),
     Struct(Rc<String>, Rc<HashMap<String, Value>>),
@@ -60,7 +60,7 @@ pub enum Value {
 
 #[derive(Debug, Clone)]
 pub enum Object {
-    Number(f64),
+    F64(f64),
     String(Rc<String>),
     Bool(bool),
     Struct(&'static str, Gc<HashMap<&'static str, Object>>),
@@ -267,7 +267,7 @@ impl Eval {
         use typed::ExprKind;
 
         match expr.kind {
-            ExprKind::Number(num) => Control::Return(Object::Number(num.0)),
+            ExprKind::Number(num) => Control::Return(Object::F64(num.0)),
             ExprKind::String(s) => Control::Return(Object::String(Rc::new(s.0.to_string()))),
             ExprKind::Bool(b) => Control::Return(Object::Bool(b)),
             ExprKind::Unit => Control::Return(Object::Unit),
@@ -620,7 +620,7 @@ impl Eval {
                 Control::Return(arg)
             }
             Object::List(items) => {
-                let Object::Number(index) = arg else {
+                let Object::F64(index) = arg else {
                     unreachable!()
                 };
                 match items.get(index as usize) {
@@ -659,7 +659,7 @@ impl Eval {
 
     pub fn value(&self, object: &Object) -> Value {
         match object {
-            Object::Number(n) => Value::Number(*n),
+            Object::F64(n) => Value::F64(*n),
             Object::String(s) => Value::String(s.clone()),
             Object::Bool(b) => Value::Bool(*b),
             Object::Struct(name, fields) => {
@@ -685,7 +685,7 @@ impl Eval {
 
     pub fn object(&self, value: &Value) -> Object {
         match value {
-            Value::Number(n) => Object::Number(*n),
+            Value::F64(n) => Object::F64(*n),
             Value::String(s) => Object::String(s.clone()),
             Value::Bool(b) => Object::Bool(*b),
             Value::Struct(name, fields) => {
@@ -717,8 +717,8 @@ impl Eval {
 
 fn unary(op: typed::UnaryOp, value: Object) -> Object {
     match (op, value) {
-        (typed::UnaryOp::Neg, Object::Number(n)) => Object::Number(-n),
-        (typed::UnaryOp::Not, Object::Number(n)) => Object::Bool(n == 0.0),
+        (typed::UnaryOp::Neg, Object::F64(n)) => Object::F64(-n),
+        (typed::UnaryOp::Not, Object::F64(n)) => Object::Bool(n == 0.0),
         (typed::UnaryOp::Not, Object::Bool(b)) => Object::Bool(!b),
         _ => unreachable!(),
     }
@@ -728,11 +728,11 @@ fn binary(op: typed::BinaryOp, lhs: Object, rhs: Object) -> Object {
     use typed::BinaryOp::*;
 
     match (lhs, rhs) {
-        (Object::Number(l), Object::Number(r)) => match op {
-            Add => Object::Number(l + r),
-            Sub => Object::Number(l - r),
-            Mul => Object::Number(l * r),
-            Div => Object::Number(l / r),
+        (Object::F64(l), Object::F64(r)) => match op {
+            Add => Object::F64(l + r),
+            Sub => Object::F64(l - r),
+            Mul => Object::F64(l * r),
+            Div => Object::F64(l / r),
             Eq => Object::Bool(l == r),
             NotEq => Object::Bool(l != r),
             Lt => Object::Bool(l < r),

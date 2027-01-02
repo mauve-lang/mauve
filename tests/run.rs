@@ -14,42 +14,42 @@ macro_rules! assert_eval {
 
 #[test]
 fn add() {
-    assert_eval!("1 + 2", Value::Number(3.0));
+    assert_eval!("1 + 2", Value::F64(3.0));
 }
 
 #[test]
 fn sub() {
-    assert_eval!("5 - 2", Value::Number(3.0));
+    assert_eval!("5 - 2", Value::F64(3.0));
 }
 
 #[test]
 fn mul() {
-    assert_eval!("3 * 4", Value::Number(12.0));
+    assert_eval!("3 * 4", Value::F64(12.0));
 }
 
 #[test]
 fn div() {
-    assert_eval!("10 / 2", Value::Number(5.0));
+    assert_eval!("10 / 2", Value::F64(5.0));
 }
 
 #[test]
 fn precedence() {
-    assert_eval!("1 + 2 * 3", Value::Number(7.0));
+    assert_eval!("1 + 2 * 3", Value::F64(7.0));
 }
 
 #[test]
 fn unary() {
-    assert_eval!("-10", Value::Number(-10.0));
+    assert_eval!("-10", Value::F64(-10.0));
 }
 
 #[test]
 fn complex() {
-    assert_eval!("-1 + 2 * 3", Value::Number(5.0));
+    assert_eval!("-1 + 2 * 3", Value::F64(5.0));
 }
 
 #[test]
 fn group() {
-    assert_eval!("(1 + 2) * 3", Value::Number(9.0));
+    assert_eval!("(1 + 2) * 3", Value::F64(9.0));
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn group_with_binding() {
             let a = 10;
             a * 2
         )",
-        Value::Number(20.0)
+        Value::F64(20.0)
     );
 }
 
@@ -76,19 +76,19 @@ fn group_top_level() {
             let a = 5;
             a * 2
         ",
-        Value::Number(10.0)
+        Value::F64(10.0)
     );
 }
 
 #[test]
 fn structs() {
     let mut expected = HashMap::new();
-    expected.insert("a".to_string(), Value::Number(10.0));
-    expected.insert("b".to_string(), Value::Number(20.0));
+    expected.insert("a".to_string(), Value::F64(10.0));
+    expected.insert("b".to_string(), Value::F64(20.0));
 
     assert_eval!(
         "
-        struct Test { a: Number, b: Number, }
+        struct Test { a: F64, b: F64, }
         Test {
             a = 10,
             b = 20,
@@ -101,12 +101,12 @@ fn structs() {
 fn struct_access() {
     assert_eval!(
         "
-        struct Test { a: Number, }
+        struct Test { a: F64, }
         (
             let map = Test { a = 5 };
             map.a
         )",
-        Value::Number(5.0)
+        Value::F64(5.0)
     );
 }
 
@@ -114,11 +114,11 @@ fn struct_access() {
 fn inherit() {
     let mut map = HashMap::new();
     map.insert("x".to_string(), Value::String(Rc::new("hello".to_string())));
-    map.insert("y".to_string(), Value::Number(10.0));
+    map.insert("y".to_string(), Value::F64(10.0));
 
     assert_eval!(
         r#"
-        struct Test { x: String, y: Number, }
+        struct Test { x: String, y: F64, }
         let y = 10;
         Test {
             x = "hello",
@@ -136,7 +136,7 @@ fn lambda() {
             let add = |l,r|: l + r;
             add(2, 3)
         )",
-        Value::Number(5.0)
+        Value::F64(5.0)
     );
 }
 
@@ -160,7 +160,7 @@ fn lambda_currying() {
             let add = |l|: |r|: l + r;
             add(2)(3)
         )",
-        Value::Number(5.0)
+        Value::F64(5.0)
     );
 }
 
@@ -174,7 +174,7 @@ fn string_concat() {
 
 #[test]
 fn list() {
-    let expected = vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)];
+    let expected = vec![Value::F64(1.0), Value::F64(2.0), Value::F64(3.0)];
     assert_eval!(r#"[1, 2, 3]"#, Value::List(Rc::new(expected)));
 }
 #[test]
@@ -184,14 +184,14 @@ fn list_empty() {
 
 #[test]
 fn if_expr() {
-    assert_eval!("if true: (1) else (0)", Value::Number(1.0));
+    assert_eval!("if true: (1) else (0)", Value::F64(1.0));
 }
 
 #[test]
 fn if_expr_nested() {
     assert_eval!(
         "if true: (if false: (10) else (2)) else (3)",
-        Value::Number(2.0)
+        Value::F64(2.0)
     );
 }
 
@@ -199,10 +199,10 @@ fn if_expr_nested() {
 fn type_constraint() {
     assert_eval!(
         "
-            let x: Number = 10.0;
+            let x: F64 = 10.0;
             x
         ",
-        Value::Number(10.0)
+        Value::F64(10.0)
     );
 }
 
@@ -210,10 +210,10 @@ fn type_constraint() {
 fn type_constraint_lambda() {
     assert_eval!(
         "
-            let f: fn(Number, Number) -> Number = |x, y|: x + y + 1;
+            let f: fn(F64, F64) -> F64 = |x, y|: x + y + 1;
             f(1, 2)
         ",
-        Value::Number(4.0)
+        Value::F64(4.0)
     );
 }
 
@@ -221,10 +221,10 @@ fn type_constraint_lambda() {
 fn type_constraint_paren() {
     assert_eval!(
         "
-            let f: fn(Number) -> fn(Number) -> Number = |x, y|: x + y + 1;
+            let f: fn(F64) -> fn(F64) -> F64 = |x, y|: x + y + 1;
             f(1, 2)
         ",
-        Value::Number(4.0)
+        Value::F64(4.0)
     );
 }
 
@@ -232,10 +232,10 @@ fn type_constraint_paren() {
 fn type_constraint_param_order() {
     assert_eval!(
         r#"
-            let f: fn(Number, String, Bool,) -> Number = |n, s, b|: n;
+            let f: fn(F64, String, Bool,) -> F64 = |n, s, b|: n;
             f(1, "a", true)
         "#,
-        Value::Number(1.0)
+        Value::F64(1.0)
     );
 }
 
@@ -243,10 +243,10 @@ fn type_constraint_param_order() {
 fn type_constraint_unit() {
     assert_eval!(
         "
-            let f: fn() -> Number = ||: 1;
+            let f: fn() -> F64 = ||: 1;
             f()
         ",
-        Value::Number(1.0)
+        Value::F64(1.0)
     );
 }
 
@@ -254,7 +254,7 @@ fn type_constraint_unit() {
 fn named_fn_def() {
     assert_eval!(
         "
-            fn add(x: Number, y: Number) -> Number: x + y;
+            fn add(x: F64, y: F64) -> F64: x + y;
             ()
         ",
         Value::Unit
@@ -265,10 +265,10 @@ fn named_fn_def() {
 fn named_fn_eval() {
     assert_eval!(
         "
-            fn add(x: Number, y: Number) -> Number: x + y;
+            fn add(x: F64, y: F64) -> F64: x + y;
             add(1, 2)
         ",
-        Value::Number(3.0)
+        Value::F64(3.0)
     );
 }
 
@@ -290,7 +290,7 @@ fn named_fn_generics() {
             fn add(x: a, y: a) -> a: x + y;
             add(1, 2)
         ",
-        Value::Number(3.0)
+        Value::F64(3.0)
     );
 }
 
@@ -301,7 +301,7 @@ fn effect_def() {
             effect fn get_env(x: String) -> a;
             3
         ",
-        Value::Number(3.0)
+        Value::F64(3.0)
     );
 }
 
@@ -309,13 +309,13 @@ fn effect_def() {
 fn ctl_effect() {
     assert_eval!(
         "
-            effect ctl double(x: Number) -> Number;
+            effect ctl double(x: F64) -> F64;
             (
                 let ~double = |x, k|: k(x * 2);
                 ~double(10) + 1
             )
         ",
-        Value::Number(21.0)
+        Value::F64(21.0)
     );
 }
 
@@ -328,7 +328,7 @@ fn comments() {
             /* block */
             x
         ",
-        Value::Number(3.0)
+        Value::F64(3.0)
     );
 }
 
@@ -340,6 +340,6 @@ fn assign() {
             x = x + 1;
             x * 2
         ",
-        Value::Number(12.0)
+        Value::F64(12.0)
     )
 }
