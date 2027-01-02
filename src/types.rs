@@ -825,7 +825,7 @@ impl<'ast> TypeChecker<'ast> {
                 params,
                 body,
                 span: _,
-            } => self.visit_lambda(params, body),
+            } => self.visit_lambda(params, body, None),
             Expr::Seq {
                 stmts,
                 expr,
@@ -894,16 +894,22 @@ impl<'ast> TypeChecker<'ast> {
     fn bind_expr(
         &mut self,
         bind: &'ast untyped::Bind<'ast>,
+        expected: Option<TypeId>,
     ) -> Result<(typed::Expr<'ast>, TypeId), Error> {
-        self.visit_expr(bind.expr)?;
+        let constraint = match &bind.constraint {
+            Some(constraint) => {
+                self.check_type(constraint, bind.ident.span)?;
+                Some(self.lower_type(constraint, &mut Vec::new()))
+            }
+            None => None,
+        };
+
+        self.visit_expected(bind.expr, constraint.or(expected))?;
         let expr = self.take_expr();
 
-        let ty = if let Some(constraint) = &bind.constraint {
-            self.check_type(constraint, bind.ident.span)?;
-            let constraint = self.lower_type(constraint, &mut Vec::new());
-            self.unify(expr.ty, constraint, bind.ident.span)?
-        } else {
-            expr.ty
+        let ty = match constraint {
+            Some(constraint) => self.unify(expr.ty, constraint, bind.ident.span)?,
+            None => expr.ty,
         };
 
         Ok((expr, ty))
@@ -924,13 +930,17 @@ impl<'ast> TypeChecker<'ast> {
         }
     }
 
-    fn visit_bind(&mut self, bind: &'ast untyped::Bind<'ast>) -> Result<(), Error> {
+    fn visit_bind(
+        &mut self,
+        bind: &'ast untyped::Bind<'ast>,
+        expected: Option<TypeId>,
+    ) -> Result<(), Error> {
         let generalize = !bind.mutable && Self::is_value(bind.expr);
 
         let (expr, ty) = if generalize {
-            self.level(|this| this.bind_expr(bind))?
+            self.level(|this| this.bind_expr(bind, expected))?
         } else {
-            self.bind_expr(bind)?
+            self.bind_expr(bind, expected)?
         };
 
         if bind.mutable {
@@ -1128,16 +1138,15 @@ impl<'ast> TypeChecker<'ast> {
         let mut ty_fields = BumpVec::with_capacity_in(fields.len(), self.bump);
 
         for bind in fields {
-            self.scope(|this| this.visit_bind(bind))?;
-
-            let ty_bind = self.last_binding.take().unwrap();
-
             let Some(expected_ty) = expected_fields.remove(bind.ident.name) else {
                 return Err(Error::UndefinedIdent {
                     name: bind.ident.name.to_string(),
                     span: bind.ident.span.into(),
                 });
             };
+
+            self.scope(|this| this.visit_bind(bind, Some(expected_ty)))?;
+            let ty_bind = self.last_binding.take().unwrap();
             self.unify(ty_bind.ty, expected_ty, bind.ident.span)?;
             ty_fields.push(ty_bind);
         }
@@ -1220,7 +1229,7 @@ impl<'ast> TypeChecker<'ast> {
             for stmt in stmts {
                 let ty_stmt = match stmt {
                     Stmt::Bind(bind) => {
-                        this.visit_bind(bind)?;
+                        this.visit_bind(bind, None)?;
                         typed::Stmt::Bind(this.last_binding.take().unwrap())
                     }
                     Stmt::Assign(assign) => typed::Stmt::Assign(this.visit_assign(assign)?),
@@ -1258,7 +1267,11 @@ impl<'ast> TypeChecker<'ast> {
     fn visit_app(&mut self, lhs: &'ast Expr<'ast>, rhs: &'ast Expr<'ast>) -> Result<(), Error> {
         self.visit_expr(lhs)?;
         let ty_lhs = self.alloc_expr();
-        self.visit_expr(rhs)?;
+        let expected = match self.types.kind(ty_lhs.ty) {
+            TypeKind::Lambda(param, _) => Some(param),
+            _ => None,
+        };
+        self.visit_expected(rhs, expected)?;
         let ty_rhs = self.alloc_expr();
 
         let ret_ty = self.new_var();
@@ -1276,10 +1289,22 @@ impl<'ast> TypeChecker<'ast> {
         Ok(())
     }
 
+    fn visit_expected(
+        &mut self,
+        expr: &'ast Expr<'ast>,
+        expected: Option<TypeId>,
+    ) -> Result<(), Error> {
+        match expr {
+            Expr::Lambda { params, body, .. } => self.visit_lambda(params, body, expected),
+            _ => self.visit_expr(expr),
+        }
+    }
+
     fn visit_lambda(
         &mut self,
         params: &'ast [Param<'ast>],
         body: &'ast Expr<'ast>,
+        mut expected: Option<TypeId>,
     ) -> Result<(), Error> {
         let ty_params = self.closure(|this| {
             this.scope(|this| {
@@ -1292,6 +1317,14 @@ impl<'ast> TypeChecker<'ast> {
                         let constraint = this.lower_type(constraint, &mut vars);
                         this.unify(tv, constraint, param.ident.span)?;
                     }
+
+                    expected = match expected.map(|ty| this.types.kind(ty)) {
+                        Some(TypeKind::Lambda(expected_param, rest)) => {
+                            this.unify(tv, expected_param, param.ident.span)?;
+                            Some(rest)
+                        }
+                        _ => None,
+                    };
 
                     this.scope.extend(param.ident.name, Scheme::mono(tv));
                     ty_params.push(typed::Param {
